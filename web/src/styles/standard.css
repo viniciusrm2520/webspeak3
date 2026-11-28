@@ -1127,11 +1127,11 @@
 }
 
 .ts-app.ts-design-standard .ts-speaking-now-tile-video .ts-speaking-now-video {
-  cursor: zoom-in;
+  cursor: pointer;
 }
 
 .ts-app.ts-design-standard .ts-speaking-now-tile-theater .ts-speaking-now-video {
-  cursor: zoom-out;
+  cursor: pointer;
 }
 
 .ts-app.ts-design-standard .ts-chat-panel:has(.ts-speaking-now-tile-theater) .ts-chat-messages {
