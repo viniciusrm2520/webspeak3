@@ -174,6 +174,28 @@ export interface AudioSettings {
 
 /** A stable per-name color for the client avatar chips,
  *  hashed from the name so the same person always gets the same color. */
+/** A 32x18 grayscale thumbnail of a video track's current frame, base64
+ *  (one byte per pixel), for ptt-helper to find which monitor shows it.
+ *  Uses ImageCapture (Chromium); undefined where it isn't available. */
+export async function captureThumb(track: MediaStreamTrack): Promise<string | undefined> {
+  const Capture = (window as unknown as { ImageCapture?: new (t: MediaStreamTrack) => { grabFrame(): Promise<ImageBitmap> } }).ImageCapture;
+  if (!Capture) return undefined;
+  const frame = await new Capture(track).grabFrame();
+  const canvas = document.createElement("canvas");
+  canvas.width = 32;
+  canvas.height = 18;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return undefined;
+  ctx.drawImage(frame, 0, 0, 32, 18);
+  frame.close();
+  const rgba = ctx.getImageData(0, 0, 32, 18).data;
+  let bin = "";
+  for (let i = 0; i < rgba.length; i += 4) {
+    bin += String.fromCharCode(Math.round((rgba[i] * 299 + rgba[i + 1] * 587 + rgba[i + 2] * 114) / 1000));
+  }
+  return btoa(bin);
+}
+
 /** Any CSS color as #rrggbb (via a 1px canvas), for consumers outside CSS
  *  such as ptt-helper. Cached; falls back to the accent teal. */
 const hexCache = new Map<string, string>();

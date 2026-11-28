@@ -134,6 +134,7 @@ import {
 } from "./app/prefs";
 import {
   avatarPath,
+  captureThumb,
   clientAvatarColor,
   cssColorToHex,
   CUSTOM_ICON_ID_THRESHOLD,
@@ -3728,7 +3729,7 @@ function AppInner() {
 
   const showStreamPing = (streamId: string, x: number, y: number, clientId: number) => {
     if (streamId === publisherRef.current?.streamId && clientId !== ownClientIdRef.current) {
-      sendPingToScreen(x, y, clientId);
+      void sendPingToScreen(x, y, clientId);
     }
     const id = ++pingSeqRef.current;
     setStreamPings((prev) => [...prev.slice(-19), { id, streamId, x, y, clientId }]);
@@ -3738,14 +3739,19 @@ function AppInner() {
   /** Someone pointed at our broadcast: if we share a whole monitor, have
    *  ptt-helper draw it on that monitor. A shared window or tab can't be
    *  located on screen, and a camera has nothing to draw on. */
-  const sendPingToScreen = (x: number, y: number, clientId: number) => {
+  const sendPingToScreen = async (x: number, y: number, clientId: number) => {
     const helper = helperWsRef.current;
     if (!streamOverlayRef.current || !helperOverlayRef.current || !helper) return;
-    const settings = publisherRef.current?.previewStream?.getVideoTracks()[0]?.getSettings();
-    if (!settings || (settings as MediaTrackSettings & { displaySurface?: string }).displaySurface !== "monitor") return;
+    const track = publisherRef.current?.previewStream?.getVideoTracks()[0];
+    const settings = track?.getSettings();
+    if (!track || !settings || (settings as MediaTrackSettings & { displaySurface?: string }).displaySurface !== "monitor") return;
     const aspect = settings.width && settings.height ? settings.width / settings.height : settings.aspectRatio ?? 0;
     const name = clientsRef.current.find((c) => c.id === clientId)?.name ?? "";
-    helper.send(JSON.stringify({ type: "overlay", x, y, name, color: cssColorToHex(clientAvatarColor(name)), aspect }));
+    // Two monitors of the same shape can't be told apart by size alone: a
+    // tiny grayscale picture of what we share lets the helper match it to
+    // the monitor actually showing it.
+    const thumb = await captureThumb(track).catch(() => undefined);
+    helper.send(JSON.stringify({ type: "overlay", x, y, name, color: cssColorToHex(clientAvatarColor(name)), aspect, thumb }));
   };
 
   /** Points at a spot on the watched stream for everyone watching it. */

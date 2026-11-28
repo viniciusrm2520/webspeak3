@@ -45,7 +45,10 @@ mod overlay {
         pub name: String,
         pub color: [u8; 3],
         pub aspect: f32,
+        pub thumb: Option<Vec<u8>>,
     }
+    pub const THUMB_W: i32 = 32;
+    pub const THUMB_H: i32 = 18;
     pub struct Overlay;
     impl Overlay {
         pub fn show(&self, _ping: OverlayPing) {}
@@ -278,7 +281,52 @@ fn parse_overlay(text: &str) -> Option<overlay::OverlayPing> {
     let hex = v.get("color").and_then(|c| c.as_str()).unwrap_or("#2dd4bf");
     let color = parse_hex_color(hex).unwrap_or([45, 212, 191]);
     let aspect = v.get("aspect").and_then(|a| a.as_f64()).unwrap_or(0.0) as f32;
-    Some(overlay::OverlayPing { x, y, name, color, aspect })
+    // Optional grayscale thumbnail of the shared picture, to tell apart
+    // monitors of the same shape; anything but exactly the expected size is
+    // ignored.
+    let thumb = v
+        .get("thumb")
+        .and_then(|t| t.as_str())
+        .and_then(base64_decode)
+        .filter(|t| t.len() == (overlay::THUMB_W * overlay::THUMB_H) as usize);
+    Some(overlay::OverlayPing { x, y, name, color, aspect, thumb })
+}
+
+/// Standard base64 (with or without padding); None on any other character.
+fn base64_decode(s: &str) -> Option<Vec<u8>> {
+    let value = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let bytes: Vec<u8> = s.bytes().filter(|&c| c != b'=').collect();
+    if bytes.len() > 4096 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        let mut acc = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            acc |= value(c)? << (18 - 6 * i);
+        }
+        let n = chunk.len();
+        if n < 2 {
+            return None;
+        }
+        out.push((acc >> 16) as u8);
+        if n > 2 {
+            out.push((acc >> 8) as u8);
+        }
+        if n > 3 {
+            out.push(acc as u8);
+        }
+    }
+    Some(out)
 }
 
 fn parse_hex_color(hex: &str) -> Option<[u8; 3]> {
@@ -532,6 +580,32 @@ mod tests {
         assert!(parse_bind(r#"{"type":"bind","code":"x\" or 1"}"#).is_none());
         assert!(parse_bind(r#"{"type":"bind","codes":["KeyA","KeyB","KeyC","KeyD","KeyE"]}"#).is_none());
         assert!(parse_bind(r#"{"type":"other"}"#).is_none());
+    }
+
+    #[test]
+    fn decodes_base64() {
+        assert_eq!(base64_decode("aGVsbG8=").as_deref(), Some(&b"hello"[..]));
+        assert_eq!(base64_decode("aGVsbG8").as_deref(), Some(&b"hello"[..]));
+        assert_eq!(base64_decode("AAEC/w==").as_deref(), Some(&[0u8, 1, 2, 255][..]));
+        assert!(base64_decode("a$b=").is_none());
+        let thumb: Vec<u8> = (0..576).map(|i| (i % 256) as u8).collect();
+        let msg = format!(
+            r##"{{"type":"overlay","x":0.5,"y":0.5,"name":"A","color":"#112233","aspect":1.7,"thumb":"{}"}}"##,
+            encode_for_test(&thumb)
+        );
+        assert_eq!(parse_overlay(&msg).unwrap().thumb, Some(thumb));
+    }
+
+    fn encode_for_test(data: &[u8]) -> String {
+        const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut s = String::new();
+        for c in data.chunks(3) {
+            let n = (c[0] as u32) << 16 | (*c.get(1).unwrap_or(&0) as u32) << 8 | *c.get(2).unwrap_or(&0) as u32;
+            for i in 0..4 {
+                s.push(if i <= c.len() { T[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+            }
+        }
+        s
     }
 
     #[test]

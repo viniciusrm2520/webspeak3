@@ -20,7 +20,8 @@ use std::time::Instant;
 use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-	CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC, GetMonitorInfoW,
+	CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, DeleteDC, DeleteObject, EnumDisplayMonitors, GetDC,
+	GetDIBits, GetMonitorInfoW, SetStretchBltMode, StretchBlt, HALFTONE, SRCCOPY,
 	ReleaseDC, SelectObject, AC_SRC_ALPHA, AC_SRC_OVER, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, BLENDFUNCTION,
 	DIB_RGB_COLORS, HDC, HMONITOR, MONITORINFO,
 };
@@ -29,7 +30,8 @@ use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
 	CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, KillTimer, PeekMessageW,
-	PostThreadMessageW, RegisterClassW, SetTimer, ShowWindow, TranslateMessage, UpdateLayeredWindow, MSG,
+	PostThreadMessageW, RegisterClassW, SetTimer, SetWindowDisplayAffinity, ShowWindow, TranslateMessage,
+	UpdateLayeredWindow, MSG, WDA_EXCLUDEFROMCAPTURE,
 	PM_NOREMOVE, SW_SHOWNOACTIVATE, ULW_ALPHA, WM_APP, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
 	WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
@@ -42,6 +44,9 @@ pub struct OverlayPing {
 	pub color: [u8; 3],
 	/// Width / height of the shared picture, to pick the monitor it came from.
 	pub aspect: f32,
+	/// THUMB_W x THUMB_H grayscale picture of the stream, to pick between
+	/// monitors of the same shape.
+	pub thumb: Option<Vec<u8>>,
 }
 
 /// Lifetime of a marker, and the redraw interval while any is on screen.
@@ -166,9 +171,70 @@ fn run(rx: Receiver<OverlayPing>, ready: Sender<Option<u32>>) {
 	}
 }
 
-/// The monitor the stream most likely shows: the one whose shape matches the
-/// shared picture, the primary one first; otherwise the primary monitor.
-fn pick_monitor(aspect: f32) -> Option<(RECT, f32)> {
+/// Size of the picture thumbnail a page may send with a pointer (grayscale,
+/// one byte per pixel), used to tell apart monitors of the same shape.
+pub const THUMB_W: i32 = 32;
+pub const THUMB_H: i32 = 18;
+
+/// A monitor's current content, shrunk to THUMB_W x THUMB_H grayscale.
+unsafe fn monitor_thumb(r: &RECT) -> Option<Vec<u8>> {
+	let screen = GetDC(null_mut());
+	if screen.is_null() {
+		return None;
+	}
+	let mem = CreateCompatibleDC(screen);
+	let bmp = CreateCompatibleBitmap(screen, THUMB_W, THUMB_H);
+	let mut out = None;
+	if !mem.is_null() && !bmp.is_null() {
+		let old = SelectObject(mem, bmp);
+		SetStretchBltMode(mem, HALFTONE);
+		let ok = StretchBlt(mem, 0, 0, THUMB_W, THUMB_H, screen, r.left, r.top, r.right - r.left, r.bottom - r.top, SRCCOPY);
+		// GetDIBits needs the bitmap out of the DC.
+		SelectObject(mem, old);
+		if ok != 0 {
+			let mut info: BITMAPINFO = zeroed();
+			info.bmiHeader = BITMAPINFOHEADER {
+				biSize: size_of::<BITMAPINFOHEADER>() as u32,
+				biWidth: THUMB_W,
+				biHeight: -THUMB_H,
+				biPlanes: 1,
+				biBitCount: 32,
+				biCompression: BI_RGB,
+				..zeroed()
+			};
+			let mut buf = vec![0u8; (THUMB_W * THUMB_H * 4) as usize];
+			if GetDIBits(mem, bmp, 0, THUMB_H as u32, buf.as_mut_ptr() as *mut c_void, &mut info, DIB_RGB_COLORS) > 0 {
+				out = Some(
+					buf.chunks_exact(4)
+						.map(|p| ((p[2] as u32 * 299 + p[1] as u32 * 587 + p[0] as u32 * 114) / 1000) as u8)
+						.collect(),
+				);
+			}
+		}
+	}
+	if !bmp.is_null() {
+		DeleteObject(bmp);
+	}
+	if !mem.is_null() {
+		DeleteDC(mem);
+	}
+	ReleaseDC(null_mut(), screen);
+	out
+}
+
+/// How different two thumbnails are, ignoring an overall brightness shift
+/// (capture vs screen colour handling): mean-centred sum of differences.
+fn thumb_distance(a: &[u8], b: &[u8]) -> u64 {
+	let mean = |v: &[u8]| v.iter().map(|&x| x as i64).sum::<i64>() / v.len().max(1) as i64;
+	let (ma, mb) = (mean(a), mean(b));
+	a.iter().zip(b).map(|(&x, &y)| ((x as i64 - ma) - (y as i64 - mb)).unsigned_abs()).sum()
+}
+
+/// The monitor the stream shows. Monitors of the shared picture's shape are
+/// the candidates; when several qualify (e.g. two 16:9 screens) the page's
+/// thumbnail of the picture picks the one whose current content matches.
+/// Without a thumbnail: the primary candidate; failing all, the primary monitor.
+fn pick_monitor(aspect: f32, thumb: Option<&[u8]>) -> Option<(RECT, f32)> {
 	unsafe extern "system" fn collect(mon: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
 		let list = &mut *(data as *mut Vec<(RECT, bool, f32)>);
 		let mut info: MONITORINFO = zeroed();
@@ -185,8 +251,23 @@ fn pick_monitor(aspect: f32) -> Option<(RECT, f32)> {
 	unsafe { EnumDisplayMonitors(null_mut(), null(), Some(collect), &mut list as *mut _ as LPARAM) };
 	let shape = |r: &RECT| (r.right - r.left) as f32 / ((r.bottom - r.top).max(1)) as f32;
 	let fits = |r: &RECT| aspect > 0.0 && (shape(r) - aspect).abs() < 0.03;
-	list.iter()
-		.filter(|(r, _, _)| fits(r))
+	let mut candidates: Vec<&(RECT, bool, f32)> = list.iter().filter(|(r, _, _)| fits(r)).collect();
+	if candidates.is_empty() && thumb.is_some() {
+		candidates = list.iter().collect();
+	}
+	if candidates.len() > 1 {
+		if let Some(t) = thumb {
+			let best = candidates
+				.iter()
+				.filter_map(|m| unsafe { monitor_thumb(&m.0) }.map(|mt| (thumb_distance(t, &mt), *m)))
+				.min_by_key(|(d, _)| *d);
+			if let Some((_, (r, _, scale))) = best {
+				return Some((*r, *scale));
+			}
+		}
+	}
+	candidates
+		.into_iter()
 		.max_by_key(|(_, primary, _)| *primary)
 		.or_else(|| list.iter().find(|(_, primary, _)| *primary))
 		.or_else(|| list.first())
@@ -194,7 +275,7 @@ fn pick_monitor(aspect: f32) -> Option<(RECT, f32)> {
 }
 
 unsafe fn create_marker(class: &[u16], instance: *mut c_void, ping: OverlayPing, font: Option<&fontdue::Font>) -> Option<Marker> {
-	let (mon, scale) = pick_monitor(ping.aspect)?;
+	let (mon, scale) = pick_monitor(ping.aspect, ping.thumb.as_deref())?;
 	let mut name: String = ping.name.chars().filter(|c| !c.is_control()).take(32).collect();
 	if name.is_empty() {
 		name = "?".into();
@@ -227,6 +308,10 @@ unsafe fn create_marker(class: &[u16], instance: *mut c_void, ping: OverlayPing,
 	}
 	let marker = Marker { hwnd, born: Instant::now(), name, color: ping.color, scale, origin, width, height };
 	draw(&marker, font);
+	// Visible to the streamer but left out of the screen capture (Windows 10
+	// 2004+), so viewers don't get a second, filmed copy of the marker on top
+	// of the one their page draws. Harmless if unsupported.
+	SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
 	ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 	Some(marker)
 }
