@@ -555,6 +555,8 @@
   "stream.untitled": "Stream",
   "stream.stop": "Stream schließen",
   "stream.expand": "Vollbild",
+  "stream.point": "Zeigen",
+  "stream.pointHint": "Klicke ins Video, um allen Zuschauern eine Stelle zu zeigen",
   "stream.theaterOn": "Klicken zum Vergrößern",
   "stream.theaterOff": "Klicken zum Verkleinern",
   "stream.live": "Live",

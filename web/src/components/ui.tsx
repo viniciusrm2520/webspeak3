@@ -8,7 +8,7 @@ import {
 } from "react";
 import type { ClientInfo } from "../app/model";
 import { DisplayPrefsContext, keyBindingLabel, type PttBinding } from "../app/prefs";
-import { clientAvatarUrl } from "../app/shared";
+import { clientAvatarColor, clientAvatarUrl } from "../app/shared";
 import { useT } from "../i18n";
 import { StillImg } from "../lib/still";
 
@@ -70,6 +70,7 @@ const MOBILE_ICONS = {
   screenStop: "M3 4h18v12H3zM8 20h8M12 16v4M9 7l6 6M15 7l-6 6",
   music: "M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
   expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+  pointer: "M5 3l6 17 2.5-7.5L21 10z",
 } as const;
 
 export function MobileIcon({ name }: { name: keyof typeof MOBILE_ICONS }) {
@@ -102,15 +103,6 @@ export function AvatarTile({
       {url ? <StillImg still={!tree.animateAvatars} className="ts-avatar-img" src={url} alt="" /> : client.name.trim().charAt(0).toUpperCase() || "?"}
     </span>
   );
-}
-
-/** Nova-theme-only: a stable per-name color for the client avatar chips,
- *  hashed from the name so the same person always gets the same color. */
-function clientAvatarColor(name: string): string {
-  let hash = 0;
-  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
-  const hue = hash % 360;
-  return `oklch(0.6 0.13 ${hue})`;
 }
 
 export function PttKeyButton({ binding, onChange }: { binding: PttBinding | null; onChange: (b: PttBinding) => void }) {

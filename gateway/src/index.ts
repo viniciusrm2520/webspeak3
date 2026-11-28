@@ -127,7 +127,11 @@ const WEB_DIST = process.env.WEB_DIST ?? path.resolve(__dirname, "../../web/dist
 const SERVE_STATIC = process.env.WEB_STATIC !== "0";
 
 // Sent to every browser in the "hello" message on socket open; see there.
-const GATEWAY_FEATURES = ["clientVolume", "keepalive", "chunkedUpload", "whisperPolicy", "transferLimit", ...(TS2_ENABLED ? ["ts2"] : [])];
+const GATEWAY_FEATURES = ["clientVolume", "keepalive", "chunkedUpload", "whisperPolicy", "transferLimit", "pluginCommand", ...(TS2_ENABLED ? ["ts2"] : [])];
+
+/** Plugin commands (stream pointers) per socket: at most this many per window. */
+const PLUGIN_COMMAND_MAX = 6;
+const PLUGIN_COMMAND_WINDOW_MS = 3000;
 
 // Optional TURN relay for screen streams, also handed out in "hello". With
 // TURN_SECRET (coturn's use-auth-secret) every socket gets its own credential,
@@ -688,6 +692,7 @@ wss.on("connection", (socket: WebSocket, req: IncomingMessage) => {
   // One browser WebSocket ↔ one Rust connector. Multi-join in the UI opens
   // multiple /ws connections in parallel (one per server tab).
   let connection: Ts3Connection | undefined;
+  let pluginCommandTimes: number[] = [];
 
   // Full: accept and say so, since a browser can't read why an upgrade was refused.
   if (MAX_CONNECTIONS > 0 && wss.clients.size > MAX_CONNECTIONS) {
@@ -896,6 +901,20 @@ wss.on("connection", (socket: WebSocket, req: IncomingMessage) => {
       }
       case "stopStream": {
         await connection?.stopStream(String(msg.streamId ?? ""), String(msg.reason ?? ""));
+        break;
+      }
+      case "pluginCommand": {
+        // Stream pointers and the like. Small, namespaced and rate-limited:
+        // TeamSpeak's anti-flood counts plugin commands too, and a burst of
+        // clicks must never get the user kicked.
+        const name = String(msg.name ?? "");
+        const data = String(msg.data ?? "");
+        const now = Date.now();
+        pluginCommandTimes = pluginCommandTimes.filter((t) => now - t < PLUGIN_COMMAND_WINDOW_MS);
+        if (!name.startsWith("webspeak3.") || data.length > 512 || pluginCommandTimes.length >= PLUGIN_COMMAND_MAX) break;
+        pluginCommandTimes.push(now);
+        const target = Number(msg.target);
+        await connection?.sendPluginCommand(name, data, msg.targetMode === 2 ? 2 : 0, Number.isInteger(target) ? target : undefined);
         break;
       }
       case "setAway": {

@@ -169,3 +169,12 @@ export interface AudioSettings {
   aec3Loading: boolean;
   onToggleAec3: () => void;
 }
+
+/** A stable per-name color for the client avatar chips,
+ *  hashed from the name so the same person always gets the same color. */
+export function clientAvatarColor(name: string): string {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;
+  const hue = hash % 360;
+  return `oklch(0.6 0.13 ${hue})`;
+}

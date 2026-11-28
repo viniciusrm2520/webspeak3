@@ -154,7 +154,7 @@ import { FeedbackFab } from "./components/FeedbackFab";
 import { FileTransfersWindow } from "./components/FileTransfersWindow";
 import { InfoPanel } from "./components/InfoPanel";
 import { NewsTicker } from "./components/NewsTicker";
-import { SpeakingNowBar } from "./components/SpeakingNowBar";
+import { SpeakingNowBar, type StreamPing } from "./components/SpeakingNowBar";
 import { AlphaBadge, AvatarTile, MobileIcon } from "./components/ui";
 import { UpdatePrompt } from "./components/UpdatePrompt";
 import {
@@ -377,6 +377,11 @@ function AppInner() {
   /** Stream metadata per publishing client id, keyed by clid. */
   const [streamInfos, setStreamInfos] = useState<Record<number, StreamInfo>>({});
   const [watchedStream, setWatchedStream] = useState<StreamInfo | null>(null);
+  // Pointers on streams (see SpeakingNowBar), each shown for a few seconds.
+  const [streamPings, setStreamPings] = useState<StreamPing[]>([]);
+  const pingSeqRef = useRef(0);
+  // Read by the socket handler, which only sees state from when it was set up.
+  const ownClientIdRef = useRef<number | null>(null);
   const [streamMedia, setStreamMedia] = useState<MediaStream | null>(null);
   const [streamState, setStreamState] = useState<RTCPeerConnectionState>("new");
   const [streamError, setStreamError] = useState<string | null>(null);
@@ -1895,6 +1900,24 @@ function AppInner() {
           logClient("info", "Connection", "Reconnected to the server");
           updateTabMeta(sessionId, { connecting: false });
           break;
+        case "pluginCommand": {
+          // Stream pointers from other WebSpeak3 clients in the channel.
+          if (data.name !== "webspeak3.ping") break;
+          let ping: { s?: unknown; x?: unknown; y?: unknown };
+          try {
+            ping = JSON.parse(String(data.data));
+          } catch {
+            break;
+          }
+          const { s, x, y } = ping;
+          const from = Number(data.invoker_id);
+          if (typeof s !== "string" || typeof x !== "number" || typeof y !== "number") break;
+          if (!(x >= 0 && x <= 1 && y >= 0 && y <= 1) || !Number.isFinite(from)) break;
+          // Our own pointer was already drawn when we clicked.
+          if (from === ownClientIdRef.current) break;
+          showStreamPing(s, x, y, from);
+          break;
+        }
         case "streamEvent": {
           const streamEvent = data as StreamEvent;
           if (streamEvent.name === "notifystreaminfo" || streamEvent.name === "notifystreamstarted") {
@@ -3680,6 +3703,28 @@ function AppInner() {
     if (video.srcObject !== media) video.srcObject = media;
   }, [publishState, publishViewers]);
 
+  const showStreamPing = (streamId: string, x: number, y: number, clientId: number) => {
+    const id = ++pingSeqRef.current;
+    setStreamPings((prev) => [...prev.slice(-19), { id, streamId, x, y, clientId }]);
+    window.setTimeout(() => setStreamPings((prev) => prev.filter((p) => p.id !== id)), 3000);
+  };
+
+  /** Points at a spot on the watched stream for everyone watching it. */
+  const sendStreamPing = (x: number, y: number) => {
+    const streamId = watchedStream?.id;
+    const me = ownClientIdRef.current;
+    if (!streamId || me == null) return;
+    const round = (v: number) => Math.round(v * 1000) / 1000;
+    socketRef.current?.send(
+      JSON.stringify({
+        type: "pluginCommand",
+        name: "webspeak3.ping",
+        data: JSON.stringify({ v: 1, s: streamId, x: round(x), y: round(y) }),
+      }),
+    );
+    showStreamPing(streamId, x, y, me);
+  };
+
   const handleStopWatchingStream = () => {
     // close() sends leaveStream and fires onClosed, which clears the rest.
     streamViewerRef.current?.close();
@@ -4352,6 +4397,7 @@ function AppInner() {
     !!watchedStream &&
     !!ownClient &&
     clients.find((c) => c.id === watchedStream.clientId)?.channel === ownClient.channel;
+  ownClientIdRef.current = ownClientId ?? ownClient?.id ?? null;
 
   // Standard desktop shows your broadcast on your own card (preview, LIVE,
   // viewer count), so the floating panel only appears when there is
@@ -6514,6 +6560,9 @@ function AppInner() {
                       selfLive: publishState === "live",
                       selfPreview: publishState === "live" ? (publisherRef.current?.previewStream ?? null) : null,
                       selfViewers: publishViewers.length,
+                      watchPings: streamPings.filter((p) => p.streamId === watchedStream?.id),
+                      selfPings: streamPings.filter((p) => p.streamId === publisherRef.current?.streamId),
+                      onPing: gatewayFeatures.has("pluginCommand") ? sendStreamPing : undefined,
                       onWatch: handleWatchStream,
                       onStopWatching: handleStopWatchingStream,
                     }

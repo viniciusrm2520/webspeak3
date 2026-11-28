@@ -554,6 +554,8 @@
   "stream.untitled": "پخش زنده",
   "stream.stop": "بستن پخش زنده",
   "stream.expand": "تمام‌صفحه",
+  "stream.point": "اشاره",
+  "stream.pointHint": "روی ویدیو کلیک کنید تا نقطه‌ای را به همه بینندگان نشان دهید",
   "stream.theaterOn": "برای بزرگ‌نمایی کلیک کنید",
   "stream.theaterOff": "برای کوچک‌نمایی کلیک کنید",
   "stream.live": "زنده",

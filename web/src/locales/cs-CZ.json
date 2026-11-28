@@ -555,6 +555,8 @@
   "stream.untitled": "Stream",
   "stream.stop": "Zavřít stream",
   "stream.expand": "Celá obrazovka",
+  "stream.point": "Ukázat",
+  "stream.pointHint": "Kliknutím do videa ukážete místo všem, kdo se dívají",
   "stream.theaterOn": "Kliknutím zvětšíte",
   "stream.theaterOff": "Kliknutím zmenšíte",
   "stream.live": "Živě",

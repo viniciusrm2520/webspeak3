@@ -555,6 +555,8 @@
   "stream.untitled": "Трансляция",
   "stream.stop": "Закрыть трансляцию",
   "stream.expand": "Во весь экран",
+  "stream.point": "Указать",
+  "stream.pointHint": "Нажмите на видео, чтобы показать место всем зрителям",
   "stream.theaterOn": "Нажмите, чтобы увеличить",
   "stream.theaterOff": "Нажмите, чтобы уменьшить",
   "stream.live": "В эфире",

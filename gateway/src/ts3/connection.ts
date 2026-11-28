@@ -211,7 +211,9 @@ export type Ts3ConnectionEvent =
   | { type: "permList"; scope: PermScope; id1: number; id2: number | null; entries: PermissionOverviewEntry[] }
   | { type: "permissionCatalog"; entries: PermissionCatalogEntry[] }
   /** TS6 Stream/Call signaling, forwarded verbatim; `args` is already unescaped. */
-  | { type: "streamEvent"; name: string; args: Record<string, string> };
+  | { type: "streamEvent"; name: string; args: Record<string, string> }
+  /** A "webspeak3."-prefixed plugin command from another client. */
+  | { type: "pluginCommand"; name: string; data: string; invoker_id: number | null };
 
 export type ServerType = "teamspeak" | "teaspeak" | "auto" | "ts2";
 
@@ -931,6 +933,16 @@ export class Ts3Connection {
       decision: accept ? 1 : 0,
     };
     this.writeLine(`streamrespond ${JSON.stringify(payload)}`);
+  }
+
+  /** Invisible plugin command (TS3 `plugincmd`) to the current channel
+   *  (targetMode 0) or one client (2). Only "webspeak3."-prefixed names: the
+   *  connector refuses anything else, so this can't drive other plugins. */
+  async sendPluginCommand(name: string, data: string, targetMode: 0 | 2, target?: number): Promise<void> {
+    if (!name.startsWith("webspeak3.") || !/^[\w.-]{1,64}$/.test(name)) return;
+    const payload: Record<string, unknown> = { name, data, targetmode: targetMode };
+    if (targetMode === 2 && Number.isInteger(target)) payload.target = target;
+    this.writeLine(`plugincmd ${JSON.stringify(payload)}`);
   }
 
   async stopStream(streamId: string, reason = ""): Promise<void> {

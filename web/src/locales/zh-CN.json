@@ -768,6 +768,8 @@
   "stream.untitled": "直播",
   "stream.stop": "关闭直播",
   "stream.expand": "全屏",
+  "stream.point": "指示",
+  "stream.pointHint": "点击视频，为所有观看者标出一个位置",
   "stream.theaterOn": "点击放大",
   "stream.theaterOff": "点击缩小",
   "stream.live": "直播中",

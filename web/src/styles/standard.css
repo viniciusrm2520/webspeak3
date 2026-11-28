@@ -1144,3 +1144,101 @@
 .ts-app.ts-design-standard .ts-speaking-now:has(.ts-speaking-now-tile-theater) .ts-speaking-now-tile:not(.ts-speaking-now-tile-theater) {
   display: none;
 }
+
+/* ---------- Stream pointers ("Point") ---------- */
+
+.ts-app.ts-design-standard .ts-speaking-now-pointing .ts-speaking-now-video {
+  cursor: crosshair;
+}
+
+.ts-app.ts-design-standard .ts-speaking-now-video-tools .ts-speaking-now-tool-on {
+  background: var(--accent);
+  color: var(--accent-fg);
+}
+
+/* Point mode keeps its tools visible, so it's clear it is on. */
+.ts-app.ts-design-standard .ts-speaking-now-pointing .ts-speaking-now-video-tools {
+  opacity: 1;
+}
+
+/* Laid over exactly the picture (not the letterbox), see contentRect(). */
+.ts-app.ts-design-standard .ts-stream-pings {
+  position: absolute;
+  pointer-events: none;
+  overflow: visible;
+}
+
+.ts-app.ts-design-standard .ts-stream-ping {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform: translate(-50%, -14px);
+  animation: ts-stream-ping-fade 3s ease forwards;
+}
+
+.ts-app.ts-design-standard .ts-stream-ping-dot {
+  position: relative;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 3px solid var(--ping-color);
+  box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.55);
+}
+
+.ts-app.ts-design-standard .ts-stream-ping-dot::after {
+  content: "";
+  position: absolute;
+  inset: -3px;
+  border-radius: 50%;
+  border: 3px solid var(--ping-color);
+  animation: ts-stream-ping-pulse 1s ease-out 3;
+}
+
+.ts-app.ts-design-standard .ts-stream-ping-name {
+  margin-top: 4px;
+  padding: 1px 7px;
+  border-radius: 6px;
+  background: var(--ping-color);
+  color: #0a0b0e;
+  font-size: 11px;
+  font-weight: 800;
+  white-space: nowrap;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+@keyframes ts-stream-ping-pulse {
+  from { transform: scale(1); opacity: 0.9; }
+  to { transform: scale(2.2); opacity: 0; }
+}
+
+@keyframes ts-stream-ping-fade {
+  0%, 80% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ts-app.ts-design-standard .ts-stream-ping,
+  .ts-app.ts-design-standard .ts-stream-ping-dot::after {
+    animation: none;
+  }
+}
+
+/* Fullscreen is on the wrapper now (pointers stay visible there). */
+.ts-app.ts-design-standard .ts-speaking-now-video-wrap:fullscreen {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #000000;
+}
+
+.ts-app.ts-design-standard .ts-speaking-now-video-wrap:fullscreen .ts-speaking-now-video {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+  border-radius: 0;
+}
+
+.ts-app.ts-design-standard .ts-speaking-now-video-wrap:fullscreen .ts-speaking-now-video-tools {
+  opacity: 1;
+}

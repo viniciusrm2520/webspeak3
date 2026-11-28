@@ -166,6 +166,23 @@ struct ClientInfo {
 /// TS6 always sends in full. The server answers by broadcasting
 /// `notifystreamstarted` with the stream id it assigned; there is no id here
 /// because the client does not get to pick one.
+/// "plugincmd {...}": an invisible plugin command (TS3's `plugincmd`). The
+/// web client uses it for stream pointers; native clients ignore names they
+/// don't know. The gateway only lets "webspeak3."-prefixed names through.
+#[derive(Deserialize)]
+struct PluginCommandPayload {
+	name: String,
+	data: String,
+	/// 0 = current channel, 1 = server, 2 = one client (`target`).
+	targetmode: u8,
+	#[serde(default)]
+	target: Option<u16>,
+}
+
+/// Plugin command names the connector forwards to the web client; anything
+/// else (other plugins' traffic) is dropped.
+const PLUGIN_COMMAND_PREFIX: &str = "webspeak3.";
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct StreamSetupPayload {
@@ -459,6 +476,10 @@ enum Event {
 	/// `notifystreamsignaling`.
 	#[serde(rename = "streamEvent")]
 	StreamEvent { name: String, args: BTreeMap<String, String> },
+	/// A "webspeak3."-prefixed plugin command another client sent (see
+	/// PluginCommandPayload); `invoker_id` is who sent it.
+	#[serde(rename = "pluginCommand")]
+	PluginCommand { name: String, data: String, invoker_id: Option<u16> },
 }
 
 #[derive(Serialize)]
@@ -1714,6 +1735,32 @@ async fn run(args: Args) -> Result<()> {
 								message: format!("Invalid client id: {rest}"),
 							}),
 						}
+					} else if let Some(rest) = l.strip_prefix("plugincmd ") {
+						match serde_json::from_str::<PluginCommandPayload>(rest) {
+							Ok(p) if p.name.starts_with(PLUGIN_COMMAND_PREFIX) => {
+								let mut packet = OutCommand::new(
+									Direction::C2S,
+									Flags::empty(),
+									PacketType::Command,
+									"plugincmd",
+								);
+								packet.write_arg("name", &p.name);
+								packet.write_arg("data", &p.data);
+								packet.write_arg("targetmode", &p.targetmode);
+								if let Some(target) = p.target {
+									packet.write_arg("target", &target);
+								}
+								if let Err(e) = packet.send(&mut con) {
+									emit(&Event::Error { message: format!("plugincmd failed: {e}") });
+								}
+							}
+							Ok(_) => emit(&Event::Error {
+								message: format!("plugincmd name must start with {PLUGIN_COMMAND_PREFIX}"),
+							}),
+							Err(e) => emit(&Event::Error {
+								message: format!("Invalid plugincmd payload: {e}"),
+							}),
+						}
 					} else if let Some(rest) = l.strip_prefix("streamsetup ") {
 						// Announce a stream we publish. The id is assigned by the
 						// server and comes back as notifystreamstarted.
@@ -2884,6 +2931,16 @@ async fn run(args: Args) -> Result<()> {
 								from: part.invoker_name.clone(),
 								message: part.message.clone().unwrap_or_default(),
 							});
+						}
+					} else if let InMessage::PluginCommand(cmd) = &msg {
+						for part in cmd.iter() {
+							if part.name.starts_with(PLUGIN_COMMAND_PREFIX) {
+								emit(&Event::PluginCommand {
+									name: part.name.clone(),
+									data: part.data.clone(),
+									invoker_id: part.invoker_id.map(|id| id.0),
+								});
+							}
 						}
 					} else if let InMessage::ClientPokeNormal(poke) = &msg {
 						for part in poke.iter() {
