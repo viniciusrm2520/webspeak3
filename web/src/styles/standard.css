@@ -1075,7 +1075,7 @@
   bottom: 8px;
   display: flex;
   gap: 6px;
-  opacity: 0;
+  opacity: 0.75;
   transition: opacity 0.15s ease;
 }
 
@@ -1241,4 +1241,11 @@
 
 .ts-app.ts-design-standard .ts-speaking-now-video-wrap:fullscreen .ts-speaking-now-video-tools {
   opacity: 1;
+}
+
+/* Touch screens have no hover: keep the video tools fully visible there. */
+@media (hover: none) {
+  .ts-app.ts-design-standard .ts-speaking-now-video-tools {
+    opacity: 1;
+  }
 }
