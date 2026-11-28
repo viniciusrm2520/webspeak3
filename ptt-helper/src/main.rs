@@ -213,6 +213,14 @@ fn serve(stream: TcpStream, id: u64, clients: Clients, origins: &Origins, overla
         match ws.read() {
             Ok(Message::Text(text)) => {
                 if let Some(ping) = parse_overlay(&text) {
+                    println!(
+                        "pointer from {origin}: {:?} at {:.2},{:.2} (aspect {:.3}, {})",
+                        ping.name,
+                        ping.x,
+                        ping.y,
+                        ping.aspect,
+                        if ping.thumb.is_some() { "with picture" } else { "no picture" }
+                    );
                     let now = std::time::Instant::now();
                     overlay_times.retain(|t| now.duration_since(*t) < Duration::from_secs(1));
                     if let (Some(o), true) = (overlay.as_ref(), overlay_times.len() < OVERLAY_MAX) {
@@ -220,6 +228,9 @@ fn serve(stream: TcpStream, id: u64, clients: Clients, origins: &Origins, overla
                         o.show(ping);
                     }
                     continue;
+                }
+                if text.contains("\"overlay\"") {
+                    println!("ignored a malformed pointer from {origin}");
                 }
                 let Some(bind) = parse_bind(&text) else { continue };
                 let mut watches = Vec::new();
