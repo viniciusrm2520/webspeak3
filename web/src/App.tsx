@@ -5739,8 +5739,6 @@ function AppInner() {
             onMuteBindingChange: setMuteBinding,
             globalPtt,
             onGlobalPttChange: setGlobalPtt,
-            streamOverlay,
-            onStreamOverlayChange: setStreamOverlay,
             pttHelperStatus,
             noiseSuppressionEnabled,
             onToggleNoiseSuppression: handleToggleNoiseSuppression,
@@ -5916,6 +5914,9 @@ function AppInner() {
       {streamSettingsOpen && (
         <StreamSettingsDialog
           ownName={ownClient?.name ?? "WebSpeak3"}
+          pointers={streamOverlay}
+          onPointersChange={setStreamOverlay}
+          helperStatus={pttHelperStatus}
           onStart={handleStartPublishing}
           onCancel={() => setStreamSettingsOpen(false)}
         />

@@ -3,6 +3,8 @@ import { AlphaBadge, SegmentedChoice } from "../components/ui";
 import { useT } from "../i18n";
 import { useBackdropDismiss } from "../lib/a11y";
 import { StreamAccess, StreamMode, type StreamPublishOptions } from "../publish";
+import type { PttHelperStatus } from "../app/shared";
+import { PTT_HELPER_DOWNLOAD_URL } from "../app/config";
 
 /**
  * Presets from TS6's own stream dialog. Each one fills in the advanced
@@ -29,10 +31,17 @@ const AUDIO_BITRATE_CHOICES = [64, 96, 128, 192, 256, 320];
 
 export function StreamSettingsDialog({
   ownName,
+  pointers,
+  onPointersChange,
+  helperStatus,
   onStart,
   onCancel,
 }: {
   ownName: string;
+  /** Viewers' pointers drawn on the streamer's own screen by ptt-helper. */
+  pointers: boolean;
+  onPointersChange: (on: boolean) => void;
+  helperStatus: PttHelperStatus;
   onStart: (options: StreamPublishOptions) => void;
   onCancel: () => void;
 }) {
@@ -125,6 +134,35 @@ export function StreamSettingsDialog({
               <span />
             </label>
           </div>
+
+          <div className="ts-stream-settings-row">
+            <span title={t("publish.pointersHint")}>{t("publish.pointers")}</span>
+            <label
+              className="ts-stream-settings-toggle"
+              title={source === "camera" ? t("publish.pointersCamera") : t("publish.pointersHint")}
+            >
+              <input
+                type="checkbox"
+                checked={pointers && source === "display"}
+                disabled={source === "camera"}
+                onChange={(e) => onPointersChange(e.target.checked)}
+              />
+              <span />
+            </label>
+          </div>
+          {pointers && source === "display" && (helperStatus === "missing" || helperStatus === "nooverlay") && (
+            <p className="ts-stream-settings-note" role="status">
+              {t(helperStatus === "missing" ? "publish.pointersMissing" : "hotkeys.globalHelper.nooverlay")}
+              {PTT_HELPER_DOWNLOAD_URL && (
+                <>
+                  {" "}
+                  <a href={PTT_HELPER_DOWNLOAD_URL} target="_blank" rel="noopener noreferrer">
+                    {t("hotkeys.globalHelper.download")}
+                  </a>
+                </>
+              )}
+            </p>
+          )}
 
           <div className="ts-stream-settings-row">
             <span>{t("publish.privacy")}</span>

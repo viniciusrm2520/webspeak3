@@ -158,8 +158,6 @@ export interface AudioSettings {
   onMuteBindingChange: (binding: PttBinding | null) => void;
   globalPtt: boolean;
   onGlobalPttChange: (on: boolean) => void;
-  streamOverlay: boolean;
-  onStreamOverlayChange: (on: boolean) => void;
   pttHelperStatus: PttHelperStatus;
   noiseSuppressionEnabled: boolean;
   onToggleNoiseSuppression: () => void;

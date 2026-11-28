@@ -1603,6 +1603,12 @@
   opacity: 0.85;
 }
 
+.ts-stream-settings-note {
+  margin: -0.1rem 0 0.35rem;
+  font-size: 0.85em;
+  opacity: 0.8;
+}
+
 .ts-segmented {
   display: flex;
   flex-wrap: wrap;
