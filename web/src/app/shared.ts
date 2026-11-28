@@ -116,7 +116,7 @@ export const OPTIONS_SECTIONS = [
 /** ptt-helper connection: off (not wanted), nokey (nothing to watch yet),
  *  missing (not running), connected, unsupported (can't watch a chosen key),
  *  outdated (a 0.1 helper, which only knows the push-to-talk key). */
-export type PttHelperStatus = "off" | "nokey" | "missing" | "connected" | "unsupported" | "outdated";
+export type PttHelperStatus = "off" | "nokey" | "missing" | "connected" | "unsupported" | "outdated" | "nooverlay";
 
 export interface AudioSettings {
   outputDevices: MediaDeviceInfo[];
@@ -158,6 +158,8 @@ export interface AudioSettings {
   onMuteBindingChange: (binding: PttBinding | null) => void;
   globalPtt: boolean;
   onGlobalPttChange: (on: boolean) => void;
+  streamOverlay: boolean;
+  onStreamOverlayChange: (on: boolean) => void;
   pttHelperStatus: PttHelperStatus;
   noiseSuppressionEnabled: boolean;
   onToggleNoiseSuppression: () => void;
@@ -172,6 +174,28 @@ export interface AudioSettings {
 
 /** A stable per-name color for the client avatar chips,
  *  hashed from the name so the same person always gets the same color. */
+/** Any CSS color as #rrggbb (via a 1px canvas), for consumers outside CSS
+ *  such as ptt-helper. Cached; falls back to the accent teal. */
+const hexCache = new Map<string, string>();
+export function cssColorToHex(color: string): string {
+  const hit = hexCache.get(color);
+  if (hit) return hit;
+  let hex = "#2dd4bf";
+  try {
+    const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true });
+    if (ctx) {
+      ctx.fillStyle = color;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      hex = "#" + [r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("");
+    }
+  } catch {
+    /* keep the fallback */
+  }
+  hexCache.set(color, hex);
+  return hex;
+}
+
 export function clientAvatarColor(name: string): string {
   let hash = 0;
   for (let i = 0; i < name.length; i++) hash = (hash * 31 + name.charCodeAt(i)) >>> 0;

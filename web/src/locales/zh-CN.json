@@ -346,6 +346,8 @@
   "hotkeys.globalHelper.missing": "未找到 ptt-helper – 请在这台电脑上启动 ptt-helper",
   "hotkeys.globalHelper.unsupported": "ptt-helper 无法监听此按键 – 请换一个",
   "hotkeys.globalHelper.hint": "ptt-helper 是一个小程序，只在整个系统中监听你选择的按键，并将其传给此页面。它只接受来自 localhost 和你允许的网站的页面。",
+  "hotkeys.streamOverlay": "共享整个屏幕时，在我的屏幕上显示观看者的指示标记（Windows）",
+  "hotkeys.globalHelper.nooverlay": "此 ptt-helper 无法在屏幕上绘制 – 需要 Windows 上的 0.3 或更高版本",
   "hotkeys.globalHelper.download": "下载 ptt-helper",
   "hotkeys.mute": "静音 / 取消静音麦克风",
   "hotkeys.muteKey": "切换键",

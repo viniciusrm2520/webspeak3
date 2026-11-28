@@ -12,6 +12,8 @@ export function HotkeysPanel({ audio }: { audio: AudioSettings }) {
         ? t("hotkeys.globalHelper.unsupported")
         : audio.pttHelperStatus === "outdated"
           ? t("hotkeys.globalHelper.outdated")
+          : audio.pttHelperStatus === "nooverlay"
+            ? t("hotkeys.globalHelper.nooverlay")
           : audio.pttHelperStatus === "nokey"
             ? t("hotkeys.globalHelper.nokey")
             : t("hotkeys.globalHelper.missing");
@@ -50,7 +52,15 @@ export function HotkeysPanel({ audio }: { audio: AudioSettings }) {
           <input type="checkbox" checked={audio.globalPtt} onChange={(e) => audio.onGlobalPttChange(e.target.checked)} />
           {t("hotkeys.globalHelper")}
         </label>
-        {audio.globalPtt && (
+        <label className="ts-options-checkbox">
+          <input
+            type="checkbox"
+            checked={audio.streamOverlay}
+            onChange={(e) => audio.onStreamOverlayChange(e.target.checked)}
+          />
+          {t("hotkeys.streamOverlay")}
+        </label>
+        {(audio.globalPtt || audio.streamOverlay) && (
           <p className={`ts-ptt-helper-status ts-ptt-helper-${audio.pttHelperStatus}`} role="status">
             {helperMessage}
           </p>

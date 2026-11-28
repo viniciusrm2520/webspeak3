@@ -452,6 +452,8 @@
   "hotkeys.globalHelper.missing": "ptt-helper не найден – запустите ptt-helper на этом компьютере",
   "hotkeys.globalHelper.unsupported": "ptt-helper не может отслеживать эту клавишу – выберите другую",
   "hotkeys.globalHelper.hint": "ptt-helper – небольшая программа, которая во всей системе следит только за выбранными клавишами и передаёт их этой странице. Она принимает только страницы с localhost и с разрешённых вами адресов.",
+  "hotkeys.streamOverlay": "Показывать указатели зрителей на моём экране, когда я транслирую весь экран (Windows)",
+  "hotkeys.globalHelper.nooverlay": "Этот ptt-helper не умеет рисовать на экране – нужна версия 0.3 или новее под Windows",
   "hotkeys.globalHelper.download": "Скачать ptt-helper",
   "hotkeys.mute": "Выключить / включить микрофон",
   "hotkeys.muteKey": "Клавиша переключения",

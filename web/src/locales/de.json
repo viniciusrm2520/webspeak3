@@ -452,6 +452,8 @@
   "hotkeys.globalHelper.missing": "ptt-helper nicht gefunden – starte ptt-helper auf diesem Rechner",
   "hotkeys.globalHelper.unsupported": "ptt-helper kann diese Taste nicht überwachen – wähle eine andere",
   "hotkeys.globalHelper.hint": "ptt-helper ist ein kleines Programm, das systemweit nur die gewählten Tasten beobachtet und an diese Seite weitergibt. Es nimmt nur Seiten von localhost und den von dir erlaubten Adressen an.",
+  "hotkeys.streamOverlay": "Zeiger der Zuschauer auf meinem Bildschirm zeigen, wenn ich den ganzen Bildschirm teile (Windows)",
+  "hotkeys.globalHelper.nooverlay": "Dieser ptt-helper kann nicht auf den Bildschirm zeichnen – nötig ist Version 0.3 oder neuer unter Windows",
   "hotkeys.globalHelper.download": "ptt-helper herunterladen",
   "hotkeys.mute": "Mikrofon stumm / laut",
   "hotkeys.muteKey": "Umschalttaste",

@@ -32,6 +32,28 @@ use std::thread;
 use std::time::Duration;
 
 use rdev::{Button, EventType, Key};
+
+#[cfg(windows)]
+mod overlay;
+
+/// Other platforms: no on-screen pointers (the page is told so in "hello").
+#[cfg(not(windows))]
+mod overlay {
+    pub struct OverlayPing {
+        pub x: f32,
+        pub y: f32,
+        pub name: String,
+        pub color: [u8; 3],
+        pub aspect: f32,
+    }
+    pub struct Overlay;
+    impl Overlay {
+        pub fn show(&self, _ping: OverlayPing) {}
+    }
+    pub fn start() -> Option<Overlay> {
+        None
+    }
+}
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::http::StatusCode;
 use tungstenite::{accept_hdr, Message};
@@ -78,18 +100,31 @@ fn main() {
     println!("ptt-helper {VERSION} listening on ws://{addr}");
     println!("allowed origins: localhost, 127.0.0.1{}", config.describe_extra());
 
+    // Stream pointers on screen (Windows only). Per-monitor DPI awareness
+    // first, so monitor rectangles and window positions are real pixels.
+    #[cfg(windows)]
+    unsafe {
+        windows_sys::Win32::UI::HiDpi::SetProcessDpiAwarenessContext(
+            windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        );
+    }
+    let overlay: Arc<Option<overlay::Overlay>> = Arc::new(overlay::start());
+    println!("on-screen stream pointers: {}", if overlay.is_some() { "available" } else { "not available" });
+
     let clients: Clients = Arc::new(Mutex::new(HashMap::new()));
     let next_id = Arc::new(AtomicU64::new(1));
 
     {
         let clients = clients.clone();
         let origins = Arc::new(config.origins);
+        let overlay = overlay.clone();
         thread::spawn(move || {
             for stream in listener.incoming().flatten() {
                 let id = next_id.fetch_add(1, Ordering::Relaxed);
                 let clients = clients.clone();
                 let origins = origins.clone();
-                thread::spawn(move || serve(stream, id, clients, &origins));
+                let overlay = overlay.clone();
+                thread::spawn(move || serve(stream, id, clients, &origins, &overlay));
             }
         });
     }
@@ -128,7 +163,7 @@ fn main() {
 
 /// One WebSocket client: checks the origin, then alternates between reading
 /// bind requests and forwarding key edges until either side goes away.
-fn serve(stream: TcpStream, id: u64, clients: Clients, origins: &Origins) {
+fn serve(stream: TcpStream, id: u64, clients: Clients, origins: &Origins, overlay: &Option<overlay::Overlay>) {
     let mut origin = String::new();
     let check = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
         let o = req
@@ -158,8 +193,13 @@ fn serve(stream: TcpStream, id: u64, clients: Clients, origins: &Origins) {
 
     let (tx, rx): (Sender<String>, Receiver<String>) = channel();
     clients.lock().unwrap().insert(id, Client { watches: Vec::new(), legacy: false, tx });
-    let _ = ws.send(Message::text(format!(r#"{{"type":"hello","version":"{VERSION}"}}"#)));
+    let _ = ws.send(Message::text(format!(
+        r#"{{"type":"hello","version":"{VERSION}","overlay":{}}}"#,
+        overlay.is_some()
+    )));
     let _ = ws.get_ref().set_read_timeout(Some(Duration::from_millis(15)));
+    // On-screen pointers a page may show: at most OVERLAY_MAX per second.
+    let mut overlay_times: Vec<std::time::Instant> = Vec::new();
 
     'outer: loop {
         while let Ok(out) = rx.try_recv() {
@@ -169,6 +209,15 @@ fn serve(stream: TcpStream, id: u64, clients: Clients, origins: &Origins) {
         }
         match ws.read() {
             Ok(Message::Text(text)) => {
+                if let Some(ping) = parse_overlay(&text) {
+                    let now = std::time::Instant::now();
+                    overlay_times.retain(|t| now.duration_since(*t) < Duration::from_secs(1));
+                    if let (Some(o), true) = (overlay.as_ref(), overlay_times.len() < OVERLAY_MAX) {
+                        overlay_times.push(now);
+                        o.show(ping);
+                    }
+                    continue;
+                }
                 let Some(bind) = parse_bind(&text) else { continue };
                 let mut watches = Vec::new();
                 let mut unsupported = Vec::new();
@@ -207,6 +256,38 @@ fn serve(stream: TcpStream, id: u64, clients: Clients, origins: &Origins) {
     }
     clients.lock().unwrap().remove(&id);
     println!("page disconnected: {origin}");
+}
+
+/// Most on-screen pointers one page may show per second.
+const OVERLAY_MAX: usize = 10;
+
+/// {"type":"overlay","x":0.3,"y":0.6,"name":"Ana","color":"#22aa88","aspect":1.778}:
+/// a viewer pointed at a spot of the stream this page publishes; draw it on
+/// the screen being shared.
+fn parse_overlay(text: &str) -> Option<overlay::OverlayPing> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    if v.get("type")?.as_str()? != "overlay" {
+        return None;
+    }
+    let x = v.get("x")?.as_f64()? as f32;
+    let y = v.get("y")?.as_f64()? as f32;
+    if !(0.0..=1.0).contains(&x) || !(0.0..=1.0).contains(&y) {
+        return None;
+    }
+    let name: String = v.get("name").and_then(|n| n.as_str()).unwrap_or("").chars().take(32).collect();
+    let hex = v.get("color").and_then(|c| c.as_str()).unwrap_or("#2dd4bf");
+    let color = parse_hex_color(hex).unwrap_or([45, 212, 191]);
+    let aspect = v.get("aspect").and_then(|a| a.as_f64()).unwrap_or(0.0) as f32;
+    Some(overlay::OverlayPing { x, y, name, color, aspect })
+}
+
+fn parse_hex_color(hex: &str) -> Option<[u8; 3]> {
+    let h = hex.strip_prefix('#')?;
+    if h.len() != 6 || !h.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    let n = u32::from_str_radix(h, 16).ok()?;
+    Some([(n >> 16) as u8, (n >> 8) as u8, n as u8])
 }
 
 struct Bind {

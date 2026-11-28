@@ -102,6 +102,8 @@ export const AEC3_ENABLED_KEY = "webspeak3:aec3-enabled";
 export const VAD_HANGOVER_KEY = "webspeak3:vad-hangover";
 export const PUSH_TO_TALK_KEY = "webspeak3:push-to-talk";
 export const GLOBAL_PTT_KEY = "webspeak3:global-ptt-helper";
+/** Forward viewers' stream pointers to ptt-helper, which draws them on screen. */
+export const STREAM_OVERLAY_KEY = "webspeak3:stream-overlay";
 /** Loopback port of ptt-helper (the global push-to-talk companion app). */
 export const PTT_HELPER_PORT = 37373;
 export const CONTINUOUS_KEY = "webspeak3:continuous-transmission";

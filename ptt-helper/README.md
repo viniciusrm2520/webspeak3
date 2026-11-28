@@ -1,6 +1,7 @@
 # ptt-helper
 
-Global push-to-talk and mute keys for the WebSpeak3 web client.
+Global push-to-talk and mute keys, and on-screen stream pointers (Windows),
+for the WebSpeak3 web client.
 
 Browsers only hand keyboard input to a page while its tab has focus, so the
 web client's hotkeys stop working as soon as a game or any other program is
@@ -26,6 +27,20 @@ built by `.github/workflows/ptt-helper-release.yml` whenever a
 
 The mute key needs ptt-helper 0.2 or newer; 0.1 only knows push-to-talk and
 the page says so.
+
+## Stream pointers on your screen (Windows, 0.3+)
+
+When you broadcast your whole screen and a viewer uses **Point** on your
+stream, ptt-helper can draw their marker (a pulsing ring with their name) on
+your real screen, over whatever program is there, for three seconds. Turn it
+on in **Options → Hotkeys → "Show viewers' stream pointers on my screen"**.
+
+- Each marker is a tiny click-through, always-on-top window: it never takes
+  focus and clicks pass through it.
+- Only for a shared **whole screen**: a shared window or tab can't be located
+  on the desktop. The monitor is picked by the shared picture's shape (the
+  primary one when several match).
+- A page may show at most 10 markers per second.
 
 Supported keys: letters, digits, the numpad (including `−`, `+`, `*`, `/`,
 Enter), F1–F12 (F13–F24 on Windows), arrows, Insert/Delete/Home/End/PgUp/PgDn,

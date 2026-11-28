@@ -109,6 +109,7 @@ import {
   type PttBinding,
   PUSH_TO_TALK_KEY,
   GLOBAL_PTT_KEY,
+  STREAM_OVERLAY_KEY,
   PTT_HELPER_PORT,
   randomId,
   resolveDesignThemeBase,
@@ -133,6 +134,8 @@ import {
 } from "./app/prefs";
 import {
   avatarPath,
+  clientAvatarColor,
+  cssColorToHex,
   CUSTOM_ICON_ID_THRESHOLD,
   downloadBlob,
   ftJoinPath,
@@ -382,6 +385,7 @@ function AppInner() {
   const pingSeqRef = useRef(0);
   // Read by the socket handler, which only sees state from when it was set up.
   const ownClientIdRef = useRef<number | null>(null);
+  const clientsRef = useRef<ClientInfo[]>([]);
   const [streamMedia, setStreamMedia] = useState<MediaStream | null>(null);
   const [streamState, setStreamState] = useState<RTCPeerConnectionState>("new");
   const [streamError, setStreamError] = useState<string | null>(null);
@@ -673,6 +677,11 @@ function AppInner() {
   // Keys watched system-wide by the ptt-helper companion app.
   const [globalPtt, setGlobalPtt] = useState(() => loadBoolPref(GLOBAL_PTT_KEY, false));
   const [pttHelperStatus, setPttHelperStatus] = useState<PttHelperStatus>("off");
+  // Draw viewers' pointers on the streamer's real screen via ptt-helper.
+  const [streamOverlay, setStreamOverlay] = useState(() => loadBoolPref(STREAM_OVERLAY_KEY, false));
+  const streamOverlayRef = useRef(streamOverlay);
+  const helperWsRef = useRef<WebSocket | null>(null);
+  const helperOverlayRef = useRef(false);
   // True while the helper reports the mute key, so the in-page listener
   // doesn't toggle a second time for the same press.
   const helperMuteActiveRef = useRef(false);
@@ -931,6 +940,11 @@ function AppInner() {
   }, [globalPtt]);
 
   useEffect(() => {
+    streamOverlayRef.current = streamOverlay;
+    localStorage.setItem(STREAM_OVERLAY_KEY, streamOverlay ? "1" : "0");
+  }, [streamOverlay]);
+
+  useEffect(() => {
     continuousRef.current = continuous;
     if (micCaptureRef.current) micCaptureRef.current.continuous = continuous;
     localStorage.setItem(CONTINUOUS_KEY, continuous ? "1" : "0");
@@ -1049,12 +1063,12 @@ function AppInner() {
   const helperMuteCode = muteBinding?.code ?? null;
   useEffect(() => {
     helperMuteActiveRef.current = false;
-    if (!globalPtt) {
+    if (!globalPtt && !streamOverlay) {
       setPttHelperStatus("off");
       return;
     }
-    const codes = [...new Set([helperPttCode, helperMuteCode].filter((c): c is string => !!c))];
-    if (codes.length === 0) {
+    const codes = globalPtt ? [...new Set([helperPttCode, helperMuteCode].filter((c): c is string => !!c))] : [];
+    if (codes.length === 0 && !streamOverlay) {
       setPttHelperStatus("nokey");
       return;
     }
@@ -1072,7 +1086,7 @@ function AppInner() {
         return;
       }
       ws.onmessage = (e) => {
-        let msg: { type?: string; version?: string; ok?: boolean; unsupported?: string[]; code?: string; pressed?: boolean };
+        let msg: { type?: string; version?: string; overlay?: boolean; ok?: boolean; unsupported?: string[]; code?: string; pressed?: boolean };
         try {
           msg = JSON.parse(String(e.data));
         } catch {
@@ -1080,7 +1094,12 @@ function AppInner() {
         }
         if (msg.type === "hello") {
           legacy = /^0\.1\./.test(msg.version ?? "");
-          if (!legacy) ws?.send(JSON.stringify({ type: "bind", codes }));
+          helperWsRef.current = ws;
+          helperOverlayRef.current = !!msg.overlay;
+          if (codes.length === 0) {
+            // Only here for on-screen pointers.
+            setPttHelperStatus(msg.overlay ? "connected" : "nooverlay");
+          } else if (!legacy) ws?.send(JSON.stringify({ type: "bind", codes }));
           else if (helperPttCode) ws?.send(JSON.stringify({ type: "bind", code: helperPttCode }));
           else setPttHelperStatus("outdated");
         } else if (msg.type === "bound") {
@@ -1089,7 +1108,7 @@ function AppInner() {
           } else {
             const unsupported = msg.unsupported ?? [];
             helperMuteActiveRef.current = !!helperMuteCode && !unsupported.includes(helperMuteCode);
-            setPttHelperStatus(msg.ok ? "connected" : "unsupported");
+            setPttHelperStatus(!msg.ok ? "unsupported" : streamOverlay && !helperOverlayRef.current ? "nooverlay" : "connected");
           }
         } else if (msg.type === "ptt") {
           setPttPressed(!!msg.pressed);
@@ -1100,6 +1119,8 @@ function AppInner() {
       };
       ws.onclose = () => {
         helperMuteActiveRef.current = false;
+        helperWsRef.current = null;
+        helperOverlayRef.current = false;
         if (stopped) return;
         // Never leave the mic open because the helper went away mid-press.
         setPttPressed(false);
@@ -1111,10 +1132,12 @@ function AppInner() {
     return () => {
       stopped = true;
       helperMuteActiveRef.current = false;
+      helperWsRef.current = null;
+      helperOverlayRef.current = false;
       window.clearTimeout(retry);
       ws?.close();
     };
-  }, [globalPtt, helperPttCode, helperMuteCode]);
+  }, [globalPtt, streamOverlay, helperPttCode, helperMuteCode]);
 
   useEffect(() => {
     audioPlayerRef.current?.setVolume(playbackVolume);
@@ -3704,9 +3727,25 @@ function AppInner() {
   }, [publishState, publishViewers]);
 
   const showStreamPing = (streamId: string, x: number, y: number, clientId: number) => {
+    if (streamId === publisherRef.current?.streamId && clientId !== ownClientIdRef.current) {
+      sendPingToScreen(x, y, clientId);
+    }
     const id = ++pingSeqRef.current;
     setStreamPings((prev) => [...prev.slice(-19), { id, streamId, x, y, clientId }]);
     window.setTimeout(() => setStreamPings((prev) => prev.filter((p) => p.id !== id)), 3000);
+  };
+
+  /** Someone pointed at our broadcast: if we share a whole monitor, have
+   *  ptt-helper draw it on that monitor. A shared window or tab can't be
+   *  located on screen, and a camera has nothing to draw on. */
+  const sendPingToScreen = (x: number, y: number, clientId: number) => {
+    const helper = helperWsRef.current;
+    if (!streamOverlayRef.current || !helperOverlayRef.current || !helper) return;
+    const settings = publisherRef.current?.previewStream?.getVideoTracks()[0]?.getSettings();
+    if (!settings || (settings as MediaTrackSettings & { displaySurface?: string }).displaySurface !== "monitor") return;
+    const aspect = settings.width && settings.height ? settings.width / settings.height : settings.aspectRatio ?? 0;
+    const name = clientsRef.current.find((c) => c.id === clientId)?.name ?? "";
+    helper.send(JSON.stringify({ type: "overlay", x, y, name, color: cssColorToHex(clientAvatarColor(name)), aspect }));
   };
 
   /** Points at a spot on the watched stream for everyone watching it. */
@@ -4398,6 +4437,7 @@ function AppInner() {
     !!ownClient &&
     clients.find((c) => c.id === watchedStream.clientId)?.channel === ownClient.channel;
   ownClientIdRef.current = ownClientId ?? ownClient?.id ?? null;
+  clientsRef.current = clients;
 
   // Standard desktop shows your broadcast on your own card (preview, LIVE,
   // viewer count), so the floating panel only appears when there is
@@ -5693,6 +5733,8 @@ function AppInner() {
             onMuteBindingChange: setMuteBinding,
             globalPtt,
             onGlobalPttChange: setGlobalPtt,
+            streamOverlay,
+            onStreamOverlayChange: setStreamOverlay,
             pttHelperStatus,
             noiseSuppressionEnabled,
             onToggleNoiseSuppression: handleToggleNoiseSuppression,

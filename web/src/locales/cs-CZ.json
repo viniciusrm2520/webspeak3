@@ -452,6 +452,8 @@
   "hotkeys.globalHelper.missing": "ptt-helper nenalezen – spusťte ptt-helper na tomto počítači",
   "hotkeys.globalHelper.unsupported": "ptt-helper tuto klávesu sledovat neumí – vyberte jinou",
   "hotkeys.globalHelper.hint": "ptt-helper je malý program, který v celém systému sleduje jen vybrané klávesy a předává je této stránce. Přijímá jen stránky z localhostu a z adres, které povolíte.",
+  "hotkeys.streamOverlay": "Zobrazit ukazatele diváků na mé obrazovce, když sdílím celou obrazovku (Windows)",
+  "hotkeys.globalHelper.nooverlay": "Tento ptt-helper neumí kreslit na obrazovku – potřebuje verzi 0.3 nebo novější ve Windows",
   "hotkeys.globalHelper.download": "Stáhnout ptt-helper",
   "hotkeys.mute": "Ztlumit / zapnout mikrofon",
   "hotkeys.muteKey": "Přepínací klávesa",
