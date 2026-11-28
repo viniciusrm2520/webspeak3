@@ -4,6 +4,21 @@ import { clientAvatarColor, groupBadgeColor } from "../app/shared";
 import { useT } from "../i18n";
 import { TalkLamp } from "./ChannelTree";
 import { AvatarTile, MobileIcon } from "./ui";
+import type { ControlGuestState, ControlInput } from "../remoteControl";
+
+/** Remote control of the watched stream's computer. */
+export interface TileControl {
+  state: ControlGuestState;
+  /** Ask for control, withdraw the request, or give control back. */
+  onToggle: () => void;
+  onInput: (input: ControlInput) => void;
+}
+
+/** Browser wheel deltas to Windows wheel units (120 per notch). */
+function wheelUnits(delta: number, mode: number): number {
+  const px = mode === 1 ? delta * 40 : mode === 2 ? delta * 800 : delta;
+  return Math.round(Math.max(-1200, Math.min(1200, px * 1.2)));
+}
 
 /** A pointer someone placed on a stream: position as a fraction of the
  *  picture (0..1, so it lands on the same spot at any size). */
@@ -28,6 +43,25 @@ function contentRect(video: HTMLVideoElement): { left: number; top: number; widt
   return { left: (w - width) / 2, top: (h - height) / 2, width, height };
 }
 
+/** A screen position as a fraction of the picture inside the video; null
+ *  outside it unless `clamp` pulls it onto the nearest edge. */
+function pictureFraction(video: HTMLVideoElement, clientX: number, clientY: number, clamp = false) {
+  const box = contentRect(video);
+  if (!box) return null;
+  const bounds = video.getBoundingClientRect();
+  // getBoundingClientRect is in screen px; clientWidth in layout px (they
+  // differ under the interface-scale zoom).
+  const zoom = bounds.width / video.clientWidth || 1;
+  let x = ((clientX - bounds.left) / zoom - box.left) / box.width;
+  let y = ((clientY - bounds.top) / zoom - box.top) / box.height;
+  if (clamp) {
+    x = Math.min(1, Math.max(0, x));
+    y = Math.min(1, Math.max(0, y));
+  }
+  if (x < 0 || x > 1 || y < 0 || y > 1) return null;
+  return { x: Math.round(x * 10000) / 10000, y: Math.round(y * 10000) / 10000 };
+}
+
 /** Live video inside a card: a stream being watched, or your own preview. */
 function TileVideo({
   stream,
@@ -37,6 +71,7 @@ function TileVideo({
   pings = [],
   nameOf,
   onPing,
+  control,
 }: {
   stream: MediaStream;
   own: boolean;
@@ -48,9 +83,16 @@ function TileVideo({
   nameOf?: (clientId: number) => string;
   /** Viewers only, and only when the gateway can send plugin commands. */
   onPing?: (x: number, y: number) => void;
+  /** Viewers only: remote control of the streamer's computer. */
+  control?: TileControl;
 }) {
   const t = useT();
   const ref = useRef<HTMLVideoElement | null>(null);
+  const controlling = control?.state === "active";
+  const controlRef = useRef(control);
+  useEffect(() => {
+    controlRef.current = control;
+  });
   // Starts muted so autoplay is never blocked. Without the native controls
   // the sound toggle is the only way to hear a stream that carries audio.
   const [muted, setMuted] = useState(true);
@@ -93,29 +135,131 @@ function TileVideo({
   };
   const placePing = (e: React.MouseEvent<HTMLVideoElement>) => {
     const video = ref.current;
-    const box = video && contentRect(video);
-    if (!video || !box || !onPing) return;
-    const bounds = video.getBoundingClientRect();
-    // getBoundingClientRect is in screen px; clientWidth in layout px (they
-    // differ under the interface-scale zoom).
-    const zoom = bounds.width / video.clientWidth || 1;
-    const x = ((e.clientX - bounds.left) / zoom - box.left) / box.width;
-    const y = ((e.clientY - bounds.top) / zoom - box.top) / box.height;
-    if (x < 0 || x > 1 || y < 0 || y > 1) return;
-    onPing(x, y);
+    const at = video && pictureFraction(video, e.clientX, e.clientY);
+    if (at && onPing) onPing(at.x, at.y);
   };
+
+  // Remote control: the picture takes the mouse, the card takes the keyboard.
+  // Wheel and keys are native listeners because React's wheel listener is
+  // passive (it can't stop the page from scrolling).
+  useEffect(() => {
+    const wrap = wrapRef.current;
+    const video = ref.current;
+    if (!controlling || !wrap || !video) return;
+    const send = (input: ControlInput) => controlRef.current?.onInput(input);
+    const held = new Set<string>();
+    let pending: { x: number; y: number } | null = null;
+    let frame = 0;
+    const flushMove = () => {
+      frame = 0;
+      if (pending) send({ t: "m", ...pending });
+      pending = null;
+    };
+    const onMove = (e: PointerEvent) => {
+      const at = pictureFraction(video, e.clientX, e.clientY, true);
+      if (!at) return;
+      pending = at;
+      if (!frame) frame = requestAnimationFrame(flushMove);
+    };
+    const button = (b: number) => (b === 1 ? 1 : b === 2 ? 2 : 0);
+    const onDown = (e: PointerEvent) => {
+      const at = pictureFraction(video, e.clientX, e.clientY);
+      if (!at) return;
+      e.preventDefault();
+      wrap.focus({ preventScroll: true });
+      video.setPointerCapture(e.pointerId);
+      send({ t: "b", b: button(e.button), d: true, ...at });
+    };
+    const onUp = (e: PointerEvent) => {
+      const at = pictureFraction(video, e.clientX, e.clientY, true);
+      if (!at) return;
+      e.preventDefault();
+      send({ t: "b", b: button(e.button), d: false, ...at });
+    };
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      send({ t: "w", dx: wheelUnits(e.deltaX, e.deltaMode), dy: wheelUnits(e.deltaY, e.deltaMode) });
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (!e.code || !/^[A-Za-z0-9]{1,24}$/.test(e.code)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const down = e.type === "keydown";
+      if (down) held.add(e.code);
+      else if (!held.delete(e.code)) return;
+      send({ t: "k", c: e.code, d: down });
+    };
+    // Leaving the card must not leave a key stuck down on the other end.
+    const releaseKeys = () => {
+      for (const c of held) send({ t: "k", c, d: false });
+      held.clear();
+    };
+    // Right-click goes to the streamer, not to this card's own menu.
+    const noMenu = (e: Event) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    video.addEventListener("pointermove", onMove);
+    video.addEventListener("pointerdown", onDown);
+    video.addEventListener("pointerup", onUp);
+    video.addEventListener("wheel", onWheel, { passive: false });
+    video.addEventListener("contextmenu", noMenu);
+    wrap.addEventListener("keydown", onKey);
+    wrap.addEventListener("keyup", onKey);
+    wrap.addEventListener("blur", releaseKeys);
+    wrap.focus({ preventScroll: true });
+    // In fullscreen, ask for the keys the browser normally keeps (Esc, Alt+Tab,
+    // Windows key); holding Esc still leaves fullscreen.
+    const nav = navigator as Navigator & { keyboard?: { lock?: () => Promise<void>; unlock?: () => void } };
+    const lockKeys = () => {
+      if (document.fullscreenElement === wrap) void nav.keyboard?.lock?.().catch(() => {});
+      else nav.keyboard?.unlock?.();
+    };
+    document.addEventListener("fullscreenchange", lockKeys);
+    lockKeys();
+    return () => {
+      if (frame) cancelAnimationFrame(frame);
+      releaseKeys();
+      video.removeEventListener("pointermove", onMove);
+      video.removeEventListener("pointerdown", onDown);
+      video.removeEventListener("pointerup", onUp);
+      video.removeEventListener("wheel", onWheel);
+      video.removeEventListener("contextmenu", noMenu);
+      wrap.removeEventListener("keydown", onKey);
+      wrap.removeEventListener("keyup", onKey);
+      wrap.removeEventListener("blur", releaseKeys);
+      document.removeEventListener("fullscreenchange", lockKeys);
+      nav.keyboard?.unlock?.();
+    };
+  }, [controlling]);
   const soundLabel = muted ? t("toolbar.unmuteSound") : t("toolbar.muteSound");
   return (
-    <div ref={wrapRef} className={`ts-speaking-now-video-wrap${pointing ? " ts-speaking-now-pointing" : ""}`}>
+    <div
+      ref={wrapRef}
+      className={`ts-speaking-now-video-wrap${pointing && !controlling ? " ts-speaking-now-pointing" : ""}${controlling ? " ts-speaking-now-controlling" : ""}`}
+      tabIndex={controlling ? 0 : undefined}
+    >
       <video
         ref={ref}
         className="ts-speaking-now-video"
         autoPlay
         playsInline
         muted
-        title={own ? undefined : pointing ? t("stream.pointHint") : theater ? t("stream.theaterOff") : t("stream.theaterOn")}
+        title={
+          own
+            ? undefined
+            : controlling
+              ? t("control.activeHint")
+              : pointing
+                ? t("stream.pointHint")
+                : theater
+                  ? t("stream.theaterOff")
+                  : t("stream.theaterOn")
+        }
         onClick={
-          own || (!onToggleTheater && !pointing)
+          controlling
+            ? (e) => e.stopPropagation()
+            : own || (!onToggleTheater && !pointing)
             ? undefined
             : (e) => {
                 // Not a member selection: the click is about the video.
@@ -146,9 +290,30 @@ function TileVideo({
           })}
         </div>
       )}
+      {controlling && <span className="ts-control-badge">{t("control.youControl")}</span>}
       {!own && (
         <div className="ts-speaking-now-video-tools">
-          {onPing && (
+          {control && (
+            <button
+              className={control.state !== "off" ? "ts-speaking-now-tool-on" : undefined}
+              title={
+                control.state === "active"
+                  ? t("control.release")
+                  : control.state === "off"
+                    ? t("control.request")
+                    : t("control.waiting")
+              }
+              aria-label={control.state === "active" ? t("control.release") : t("control.request")}
+              aria-pressed={control.state !== "off"}
+              onClick={(e) => {
+                e.stopPropagation();
+                control.onToggle();
+              }}
+            >
+              <MobileIcon name="mouse" />
+            </button>
+          )}
+          {onPing && !controlling && (
             <button
               className={pointing ? "ts-speaking-now-tool-on" : undefined}
               title={pointing ? t("stream.pointHint") : t("stream.point")}
@@ -207,6 +372,8 @@ export interface TileStreams {
   selfPings: StreamPing[];
   /** Sends a pointer on the watched stream; absent when unsupported. */
   onPing?: (x: number, y: number) => void;
+  /** Remote control of the watched stream's computer. */
+  control?: TileControl;
   onWatch: (clientId: number) => void;
   onStopWatching: () => void;
 }
@@ -285,6 +452,7 @@ export function SpeakingNowBar({
               pings={isSelf ? streams?.selfPings : streams?.watchPings}
               nameOf={(id) => clients.find((x) => x.id === id)?.name ?? "?"}
               onPing={watching ? streams?.onPing : undefined}
+              control={watching ? streams?.control : undefined}
             />
           ) : watching ? (
             <span className="ts-speaking-now-video ts-speaking-now-video-wait">{t("stream.state.connecting")}</span>

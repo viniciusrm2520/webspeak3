@@ -1,7 +1,7 @@
 # ptt-helper
 
-Global push-to-talk and mute keys, and on-screen stream pointers (Windows),
-for the WebSpeak3 web client.
+Global push-to-talk and mute keys, plus on-screen stream pointers and
+remote control (Windows), for the WebSpeak3 web client.
 
 Browsers only hand keyboard input to a page while its tab has focus, so the
 web client's hotkeys stop working as soon as a game or any other program is
@@ -33,14 +33,36 @@ the page says so.
 When you broadcast your whole screen and a viewer uses **Point** on your
 stream, ptt-helper can draw their marker (a pulsing ring with their name) on
 your real screen, over whatever program is there, for three seconds. Turn it
-on in **Options → Hotkeys → "Show viewers' stream pointers on my screen"**.
+on in the stream dialog: **"Viewers' pointers on my screen"**.
 
 - Each marker is a tiny click-through, always-on-top window: it never takes
   focus and clicks pass through it.
 - Only for a shared **whole screen**: a shared window or tab can't be located
-  on the desktop. The monitor is picked by the shared picture's shape (the
-  primary one when several match).
+  on the desktop. The monitor is picked by the shared picture's shape, and
+  between monitors of the same shape by comparing a tiny thumbnail of the
+  stream with each monitor.
 - A page may show at most 10 markers per second.
+
+## Remote control (Windows, 0.4+)
+
+A viewer of your whole-screen broadcast can ask to control your mouse and
+keyboard (the mouse button on the stream's video). Nothing happens until you
+press **Allow** on the bar that appears in your WebSpeak3 tab; from then on
+their mouse and keys act on the shared monitor, like a remote desktop.
+
+- **Press Esc on your own keyboard to stop at any time.** The helper watches
+  for a real Esc press (keys the viewer sends don't count) and ends control at
+  once. The red bar in your tab also has **Stop control**.
+- A red banner at the top of the controlled monitor names who is in control.
+- The pointer is kept on the shared monitor; other monitors can't be reached.
+- Keys are sent as physical keys, so your keyboard layout decides which
+  character comes out.
+- One controller at a time. Control ends when they give it back, stop
+  watching, or your stream ends, and any key or button they still held is
+  released.
+- Windows doesn't let a normal program type into windows running as
+  administrator, or into UAC prompts, so those don't react.
+- Testing aid: `--control-dry-run` prints the input instead of performing it.
 
 Supported keys: letters, digits, the numpad (including `−`, `+`, `*`, `/`,
 Enter), F1–F12 (F13–F24 on Windows), arrows, Insert/Delete/Home/End/PgUp/PgDn,
@@ -91,7 +113,7 @@ Press `Win + R`, type `shell:startup`, and put a shortcut to
 ## Options
 
 ```
-ptt-helper [--port 37373] [--allow-origin https://your.site]...
+ptt-helper [--port 37373] [--allow-origin https://your.site]... [--control-dry-run]
 ```
 
 The web client always connects to port 37373, so only change `--port` if you

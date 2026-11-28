@@ -4559,6 +4559,71 @@ input.ts-identities-uid {
   opacity: 1;
 }
 
+/* Remote control: the streamer's request / in-control bars. */
+.ts-control-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  padding: 0.5rem 0.9rem;
+  background: #e8a53d;
+  color: #1a1a1a;
+  font-size: 13px;
+}
+
+.ts-control-notice-active {
+  background: #c62828;
+  color: #fff;
+}
+
+.ts-control-notice-actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.ts-control-notice button {
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  padding: 0.2rem 0.7rem;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.ts-control-notice .ts-control-allow {
+  background: #1a1a1a;
+  border-color: #1a1a1a;
+  color: #fff;
+}
+
+/* Viewer in control: the picture takes the pointer, a red outline says so. */
+.ts-speaking-now-controlling {
+  outline: 2px solid #e53935;
+  outline-offset: -2px;
+}
+
+.ts-speaking-now-controlling .ts-speaking-now-video {
+  cursor: default;
+  touch-action: none;
+}
+
+.ts-control-badge {
+  position: absolute;
+  top: 6px;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: 2px 10px;
+  border-radius: 999px;
+  background: #c62828;
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  pointer-events: none;
+  z-index: 2;
+}
+
 /* Mobile layout */
 
 @container (max-width: 700px) {

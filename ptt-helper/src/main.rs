@@ -21,6 +21,14 @@
 //!   helper -> page    {"type":"key","code":"F9","pressed":true}
 //! The 0.1 single-key form still works: {"type":"bind","code":"X"} answers
 //! {"type":"bound","code":"X","ok":..} and reports {"type":"ptt","pressed":..}.
+//!
+//! Stream extras (Windows, 0.3+ / 0.4+), only for a page sharing a whole monitor:
+//!   page   -> helper  {"type":"overlay","x":..,"y":..,"name":..,"color":..,"aspect":..,"thumb":..}
+//!   page   -> helper  {"type":"control","on":true,"aspect":..,"thumb":..,"label":"Ana controls this PC"}
+//!   helper -> page    {"type":"control","on":true} or {"type":"control","on":false,"reason":".."}
+//!   page   -> helper  {"type":"input","t":"m"|"b"|"w"|"k",..}   (see control.rs)
+//!   helper -> page    {"type":"controlEnded","reason":"esc"}   (the streamer pressed Esc)
+//!   page   -> helper  {"type":"control","on":false}
 
 use std::collections::HashMap;
 use std::io::ErrorKind;
@@ -49,6 +57,7 @@ mod overlay {
     }
     pub const THUMB_W: i32 = 32;
     pub const THUMB_H: i32 = 18;
+    #[derive(Clone)]
     pub struct Overlay;
     impl Overlay {
         pub fn show(&self, _ping: OverlayPing) {}
@@ -57,6 +66,29 @@ mod overlay {
         None
     }
 }
+#[cfg(windows)]
+mod control;
+
+/// Other platforms: no remote control (the page is told so in "hello").
+#[cfg(not(windows))]
+mod control {
+    pub fn init(_overlay: Option<crate::overlay::Overlay>) -> bool {
+        false
+    }
+    pub fn start(
+        _owner: u64,
+        _tx: std::sync::mpsc::Sender<String>,
+        _aspect: f32,
+        _thumb: Option<&[u8]>,
+        _label: &str,
+    ) -> Result<(), &'static str> {
+        Err("unsupported")
+    }
+    pub fn stop(_owner: u64) {}
+    pub fn set_dry_run() {}
+    pub fn input(_owner: u64, _v: &serde_json::Value) {}
+}
+
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 use tungstenite::http::StatusCode;
 use tungstenite::{accept_hdr, Message};
@@ -113,6 +145,8 @@ fn main() {
     }
     let overlay: Arc<Option<overlay::Overlay>> = Arc::new(overlay::start());
     println!("on-screen stream pointers: {}", if overlay.is_some() { "available" } else { "not available" });
+    let control_ok = control::init((*overlay).clone());
+    println!("remote control: {}", if control_ok { "available" } else { "not available" });
 
     let clients: Clients = Arc::new(Mutex::new(HashMap::new()));
     let next_id = Arc::new(AtomicU64::new(1));
@@ -127,7 +161,7 @@ fn main() {
                 let clients = clients.clone();
                 let origins = origins.clone();
                 let overlay = overlay.clone();
-                thread::spawn(move || serve(stream, id, clients, &origins, &overlay));
+                thread::spawn(move || serve(stream, id, clients, &origins, &overlay, control_ok));
             }
         });
     }
@@ -166,7 +200,7 @@ fn main() {
 
 /// One WebSocket client: checks the origin, then alternates between reading
 /// bind requests and forwarding key edges until either side goes away.
-fn serve(stream: TcpStream, id: u64, clients: Clients, origins: &Origins, overlay: &Option<overlay::Overlay>) {
+fn serve(stream: TcpStream, id: u64, clients: Clients, origins: &Origins, overlay: &Option<overlay::Overlay>, control_ok: bool) {
     let mut origin = String::new();
     let check = |req: &Request, resp: Response| -> Result<Response, ErrorResponse> {
         let o = req
@@ -195,9 +229,10 @@ fn serve(stream: TcpStream, id: u64, clients: Clients, origins: &Origins, overla
     println!("page connected: {origin}");
 
     let (tx, rx): (Sender<String>, Receiver<String>) = channel();
+    let control_tx = tx.clone();
     clients.lock().unwrap().insert(id, Client { watches: Vec::new(), legacy: false, tx });
     let _ = ws.send(Message::text(format!(
-        r#"{{"type":"hello","version":"{VERSION}","overlay":{}}}"#,
+        r#"{{"type":"hello","version":"{VERSION}","overlay":{},"control":{control_ok}}}"#,
         overlay.is_some()
     )));
     let _ = ws.get_ref().set_read_timeout(Some(Duration::from_millis(15)));
@@ -212,6 +247,26 @@ fn serve(stream: TcpStream, id: u64, clients: Clients, origins: &Origins, overla
         }
         match ws.read() {
             Ok(Message::Text(text)) => {
+                if text.contains("\"input\"") || text.contains("\"control\"") {
+                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                        match v.get("type").and_then(|t| t.as_str()) {
+                            Some("input") => {
+                                if control_ok {
+                                    control::input(id, &v);
+                                }
+                                continue;
+                            }
+                            Some("control") => {
+                                let reply = handle_control(id, &control_tx, &v, control_ok, &origin);
+                                if ws.send(Message::text(reply)).is_err() {
+                                    break;
+                                }
+                                continue;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
                 if let Some(ping) = parse_overlay(&text) {
                     println!(
                         "pointer from {origin}: {:?} at {:.2},{:.2} (aspect {:.3}, {})",
@@ -269,7 +324,36 @@ fn serve(stream: TcpStream, id: u64, clients: Clients, origins: &Origins, overla
         }
     }
     clients.lock().unwrap().remove(&id);
+    // A page that goes away mid-session must not leave a viewer in control.
+    control::stop(id);
     println!("page disconnected: {origin}");
+}
+
+/// {"type":"control","on":..}: opens or closes this page's remote-control
+/// session; the answer says whether it is now open.
+fn handle_control(id: u64, tx: &Sender<String>, v: &serde_json::Value, control_ok: bool, origin: &str) -> String {
+    let off = |reason: &str| format!(r#"{{"type":"control","on":false,"reason":"{reason}"}}"#);
+    if !v.get("on").and_then(|o| o.as_bool()).unwrap_or(false) {
+        control::stop(id);
+        return off("stopped");
+    }
+    if !control_ok {
+        return off("unsupported");
+    }
+    let aspect = v.get("aspect").and_then(|a| a.as_f64()).unwrap_or(0.0) as f32;
+    let thumb = v
+        .get("thumb")
+        .and_then(|t| t.as_str())
+        .and_then(base64_decode)
+        .filter(|t| t.len() == (overlay::THUMB_W * overlay::THUMB_H) as usize);
+    let label: String = v.get("label").and_then(|l| l.as_str()).unwrap_or("").chars().take(120).collect();
+    match control::start(id, tx.clone(), aspect, thumb.as_deref(), &label) {
+        Ok(()) => {
+            println!("{origin} opened remote control: {label}");
+            r#"{"type":"control","on":true}"#.to_string()
+        }
+        Err(reason) => off(reason),
+    }
 }
 
 /// Most on-screen pointers one page may show per second.
@@ -540,8 +624,10 @@ impl Config {
                         extra.push(normalize_origin(&o));
                     }
                 }
+                // Testing aid: remote-control input is printed, not performed.
+                "--control-dry-run" => control::set_dry_run(),
                 "--help" | "-h" => {
-                    println!("usage: ptt-helper [--port {DEFAULT_PORT}] [--allow-origin https://your.site]...");
+                    println!("usage: ptt-helper [--port {DEFAULT_PORT}] [--allow-origin https://your.site]... [--control-dry-run]");
                     println!("Origins can also be listed one per line in allowed-origins.txt next to the executable.");
                     std::process::exit(0);
                 }
@@ -591,6 +677,22 @@ mod tests {
         assert!(parse_bind(r#"{"type":"bind","code":"x\" or 1"}"#).is_none());
         assert!(parse_bind(r#"{"type":"bind","codes":["KeyA","KeyB","KeyC","KeyD","KeyE"]}"#).is_none());
         assert!(parse_bind(r#"{"type":"other"}"#).is_none());
+    }
+
+    #[test]
+    fn maps_scancodes() {
+        #[cfg(windows)]
+        {
+            assert_eq!(control::scancode("KeyA"), Some((0x1E, false)));
+            assert_eq!(control::scancode("KeyZ"), Some((0x2C, false)));
+            assert_eq!(control::scancode("Digit0"), Some((0x0B, false)));
+            assert_eq!(control::scancode("Digit5"), Some((0x06, false)));
+            assert_eq!(control::scancode("F10"), Some((0x44, false)));
+            assert_eq!(control::scancode("F12"), Some((0x58, false)));
+            assert_eq!(control::scancode("ArrowLeft"), Some((0x4B, true)));
+            assert_eq!(control::scancode("F13"), None);
+            assert_eq!(control::scancode("Keya"), None);
+        }
     }
 
     #[test]

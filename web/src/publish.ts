@@ -78,6 +78,8 @@ export interface StreamPublisherOptions {
   /** Join requests awaiting a decision, as [clid, message] pairs. */
   onPendingChange?: (pending: [number, string][]) => void;
   onError?: (error: string) => void;
+  /** Remote-control signaling ("ctl*" commands) from one of our viewers. */
+  onControlSignal?: (clid: number, cmd: string, args: unknown) => void;
   iceServers?: RTCIceServer[];
 }
 
@@ -324,6 +326,11 @@ export class StreamPublisher {
       return;
     }
 
+    if (typeof msg.cmd === "string" && msg.cmd.startsWith("ctl")) {
+      this.opts.onControlSignal?.(clid, msg.cmd, msg.args);
+      return;
+    }
+
     const payload = msg.args as Record<string, unknown> | string | null;
     switch (msg.cmd) {
       case "answer": {
@@ -465,6 +472,11 @@ export class StreamPublisher {
     this.notifyViewers();
     this.notifyPending();
     this.setState(state);
+  }
+
+  /** Sends a remote-control signaling message to one of our viewers. */
+  sendControlSignal(clid: number, cmd: string, args: unknown): void {
+    if (this.streamId && this.viewers.has(clid)) this.signal(clid, cmd, args);
   }
 
   private signal(clid: number, cmd: string, args: unknown): void {

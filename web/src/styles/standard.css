@@ -1151,6 +1151,11 @@
   cursor: crosshair;
 }
 
+/* Remote control: a plain arrow, since every click goes to the streamer. */
+.ts-app.ts-design-standard .ts-speaking-now-controlling .ts-speaking-now-video {
+  cursor: default;
+}
+
 .ts-app.ts-design-standard .ts-speaking-now-video-tools .ts-speaking-now-tool-on {
   background: var(--accent);
   color: var(--accent-fg);

@@ -233,6 +233,7 @@ import {
   setSessionSoundPack,
 } from "./notifications";
 import { type PublishState, StreamPublisher, type StreamPublishOptions } from "./publish";
+import { ControlGuest, type ControlGuestState, ControlHost } from "./remoteControl";
 import { OptionsDialog } from "./settings/OptionsDialog";
 import { setSoundsOutputDevice, setSoundStyle } from "./sounds";
 import {
@@ -396,6 +397,18 @@ function AppInner() {
   const [publishPending, setPublishPending] = useState<[number, string][]>([]);
   const [publishError, setPublishError] = useState<string | null>(null);
   const publisherRef = useRef<StreamPublisher | null>(null);
+  // Remote control: a viewer driving our mouse and keyboard through
+  // ptt-helper (host side), or us driving a streamer's (guest side).
+  const controlHostRef = useRef<ControlHost | null>(null);
+  const [controlPrompt, setControlPrompt] = useState<number | null>(null);
+  const [controlActive, setControlActive] = useState<number | null>(null);
+  const controlGuestRef = useRef<ControlGuest | null>(null);
+  const [controlGuestState, setControlGuestState] = useState<ControlGuestState>("off");
+  const [controlNotice, setControlNotice] = useState<string | null>(null);
+  const helperControlRef = useRef(false);
+  const helperControlReplyRef = useRef<((on: boolean) => void) | null>(null);
+  // Publisher callbacks are created once; this always points at the latest handler.
+  const hostControlSignalRef = useRef<(clid: number, cmd: string, args: unknown) => void>(() => {});
   const publishPreviewRef = useRef<HTMLVideoElement | null>(null);
   const [streamSettingsOpen, setStreamSettingsOpen] = useState(false);
   const streamVideoRef = useRef<HTMLVideoElement | null>(null);
@@ -1062,14 +1075,15 @@ function AppInner() {
   // it isn't running.
   const helperPttCode = pushToTalk && pttBinding ? pttBinding.code : null;
   const helperMuteCode = muteBinding?.code ?? null;
+  const publishLive = publishState === "live";
   useEffect(() => {
     helperMuteActiveRef.current = false;
-    if (!globalPtt && !streamOverlay) {
+    if (!globalPtt && !streamOverlay && !publishLive) {
       setPttHelperStatus("off");
       return;
     }
     const codes = globalPtt ? [...new Set([helperPttCode, helperMuteCode].filter((c): c is string => !!c))] : [];
-    if (codes.length === 0 && !streamOverlay) {
+    if (codes.length === 0 && !streamOverlay && !publishLive) {
       setPttHelperStatus("nokey");
       return;
     }
@@ -1087,7 +1101,7 @@ function AppInner() {
         return;
       }
       ws.onmessage = (e) => {
-        let msg: { type?: string; version?: string; overlay?: boolean; ok?: boolean; unsupported?: string[]; code?: string; pressed?: boolean };
+        let msg: { type?: string; version?: string; overlay?: boolean; control?: boolean; on?: boolean; reason?: string; ok?: boolean; unsupported?: string[]; code?: string; pressed?: boolean };
         try {
           msg = JSON.parse(String(e.data));
         } catch {
@@ -1097,6 +1111,7 @@ function AppInner() {
           legacy = /^0\.1\./.test(msg.version ?? "");
           helperWsRef.current = ws;
           helperOverlayRef.current = !!msg.overlay;
+          helperControlRef.current = !!msg.control;
           if (codes.length === 0) {
             // Only here for on-screen pointers.
             setPttHelperStatus(msg.overlay ? "connected" : "nooverlay");
@@ -1111,6 +1126,11 @@ function AppInner() {
             helperMuteActiveRef.current = !!helperMuteCode && !unsupported.includes(helperMuteCode);
             setPttHelperStatus(!msg.ok ? "unsupported" : streamOverlay && !helperOverlayRef.current ? "nooverlay" : "connected");
           }
+        } else if (msg.type === "control") {
+          helperControlReplyRef.current?.(!!msg.on);
+        } else if (msg.type === "controlEnded") {
+          // The streamer pressed Esc (or another page took over).
+          controlHostRef.current?.close(msg.reason === "esc" ? "esc" : "streamer");
         } else if (msg.type === "ptt") {
           setPttPressed(!!msg.pressed);
         } else if (msg.type === "key") {
@@ -1122,6 +1142,8 @@ function AppInner() {
         helperMuteActiveRef.current = false;
         helperWsRef.current = null;
         helperOverlayRef.current = false;
+        helperControlRef.current = false;
+        controlHostRef.current?.close("streamer");
         if (stopped) return;
         // Never leave the mic open because the helper went away mid-press.
         setPttPressed(false);
@@ -1135,10 +1157,11 @@ function AppInner() {
       helperMuteActiveRef.current = false;
       helperWsRef.current = null;
       helperOverlayRef.current = false;
+      helperControlRef.current = false;
       window.clearTimeout(retry);
       ws?.close();
     };
-  }, [globalPtt, streamOverlay, helperPttCode, helperMuteCode]);
+  }, [globalPtt, streamOverlay, publishLive, helperPttCode, helperMuteCode]);
 
   useEffect(() => {
     audioPlayerRef.current?.setVolume(playbackVolume);
@@ -3770,7 +3793,15 @@ function AppInner() {
     showStreamPing(streamId, x, y, me);
   };
 
+  const endControlGuest = () => {
+    controlGuestRef.current?.stop();
+    controlGuestRef.current = null;
+    setControlGuestState("off");
+  };
+
   const handleStopWatchingStream = () => {
+    // Give control back first: the stream's relay carries that message.
+    endControlGuest();
     // close() sends leaveStream and fires onClosed, which clears the rest.
     streamViewerRef.current?.close();
     streamViewerRef.current = null;
@@ -3790,17 +3821,131 @@ function AppInner() {
       iceServers: [...DEFAULT_ICE_SERVERS, ...turnServers],
       onStateChange: setStreamState,
       onError: setStreamError,
+      onControlSignal: (cmd, args) => controlGuestRef.current?.handleSignal(cmd, args),
       onClosed: () => {
         // Also reached when the publisher stops, not just via the close button.
+        endControlGuest();
         streamViewerRef.current = null;
         setWatchedStream(null);
         setStreamMedia(null);
       },
     });
     streamViewerRef.current = viewer;
+    controlGuestRef.current = new ControlGuest({
+      signal: (cmd, args) => viewer.sendControlSignal(cmd, args),
+      iceServers: [...DEFAULT_ICE_SERVERS, ...turnServers],
+      onState: (state, reason) => {
+        setControlGuestState(state);
+        if (state !== "off") setControlNotice(null);
+        else if (reason && reason !== "viewer") setControlNotice(reason);
+      },
+    });
     setWatchedStream(info);
     viewer.join();
   };
+
+  const toggleControl = () => {
+    const guest = controlGuestRef.current;
+    if (!guest) return;
+    if (guest.state === "off") guest.request();
+    else guest.stop();
+  };
+
+  // Streamer side: a viewer asked for control, or is part-way through
+  // connecting it.
+  const handleControlSignal = (clid: number, cmd: string, args: unknown) => {
+    const publisher = publisherRef.current;
+    if (!publisher) return;
+    if (cmd === "ctlRequest") {
+      const deny = (reason: string) => publisher.sendControlSignal(clid, "ctlDeny", { reason });
+      if (controlHostRef.current?.controller === clid || controlPrompt === clid) return;
+      const surface = (
+        publisher.previewStream?.getVideoTracks()[0]?.getSettings() as (MediaTrackSettings & { displaySurface?: string }) | undefined
+      )?.displaySurface;
+      if (!helperWsRef.current || !helperControlRef.current || surface !== "monitor") {
+        deny("unavailable");
+        return;
+      }
+      if (controlPrompt !== null || controlHostRef.current?.controller != null) {
+        deny("busy");
+        return;
+      }
+      setControlPrompt(clid);
+      return;
+    }
+    // A viewer withdrawing a request we haven't answered.
+    if (cmd === "ctlStop" && controlPrompt === clid) setControlPrompt(null);
+    controlHostRef.current?.handleSignal(clid, cmd, args);
+  };
+  useEffect(() => {
+    hostControlSignalRef.current = handleControlSignal;
+  });
+
+  const denyControl = (clid: number) => {
+    setControlPrompt(null);
+    publisherRef.current?.sendControlSignal(clid, "ctlDeny", { reason: "denied" });
+  };
+
+  const acceptControl = async (clid: number) => {
+    setControlPrompt(null);
+    controlHostRef.current?.close("replaced");
+    controlHostRef.current = null;
+    const publisher = publisherRef.current;
+    const helper = helperWsRef.current;
+    const track = publisher?.previewStream?.getVideoTracks()[0];
+    if (!publisher || !helper || !track) return;
+    const settings = track.getSettings();
+    const aspect = settings.width && settings.height ? settings.width / settings.height : 0;
+    const thumb = await captureThumb(track).catch(() => undefined);
+    const name = clientsRef.current.find((c) => c.id === clid)?.name ?? `#${clid}`;
+    // ptt-helper opens the session (finds the monitor, shows its banner)
+    // before any input can flow.
+    const ok = await new Promise<boolean>((resolve) => {
+      const timer = window.setTimeout(() => {
+        helperControlReplyRef.current = null;
+        resolve(false);
+      }, 4000);
+      helperControlReplyRef.current = (on) => {
+        window.clearTimeout(timer);
+        helperControlReplyRef.current = null;
+        resolve(on);
+      };
+      helper.send(JSON.stringify({ type: "control", on: true, aspect, thumb, label: t("control.banner", { name }) }));
+    });
+    if (!ok) {
+      publisher.sendControlSignal(clid, "ctlDeny", { reason: "unavailable" });
+      setPublishError(t("control.helperFailed"));
+      return;
+    }
+    let opened = false;
+    const host = new ControlHost({
+      signal: (to, cmd, args) => publisherRef.current?.sendControlSignal(to, cmd, args),
+      iceServers: [...DEFAULT_ICE_SERVERS, ...turnServers],
+      onInput: (input) => helperWsRef.current?.send(JSON.stringify({ type: "input", ...input })),
+      onOpen: (who) => {
+        opened = true;
+        setControlActive(who);
+      },
+      onClosed: () => {
+        if (controlHostRef.current === host) controlHostRef.current = null;
+        setControlActive(null);
+        helperWsRef.current?.send(JSON.stringify({ type: "control", on: false }));
+      },
+    });
+    controlHostRef.current = host;
+    // A viewer that never connects must not leave the session (and banner) open.
+    window.setTimeout(() => {
+      if (!opened && controlHostRef.current === host) host.close("failed");
+    }, 20000);
+    await host.open(clid);
+  };
+
+  // Control ends with the stream, or when the controller stops watching.
+  useEffect(() => {
+    if (controlPrompt !== null && (publishState !== "live" || !publishViewers.includes(controlPrompt))) setControlPrompt(null);
+    const host = controlHostRef.current;
+    if (host?.controller != null && (publishState !== "live" || !publishViewers.includes(host.controller))) host.close("left");
+  }, [publishViewers, publishState, controlPrompt]);
 
   const handleStopPublishing = () => {
     publisherRef.current?.stop();
@@ -3841,6 +3986,7 @@ function AppInner() {
       onViewersChange: setPublishViewers,
       onPendingChange: setPublishPending,
       onError: setPublishError,
+      onControlSignal: (clid, cmd, args) => hostControlSignalRef.current(clid, cmd, args),
       iceServers: [...DEFAULT_ICE_SERVERS, ...turnServers],
     });
     publisherRef.current = publisher;
@@ -5911,6 +6057,49 @@ function AppInner() {
         </div>
       ))}
 
+      {controlPrompt !== null && (
+        <div className="ts-control-notice" role="alertdialog" aria-live="assertive">
+          <span>🖱️ {t("control.asks", { name: publishClientName(controlPrompt) })}</span>
+          <span className="ts-control-notice-actions">
+            <button className="ts-control-allow" onClick={() => void acceptControl(controlPrompt)}>
+              {t("control.allow")}
+            </button>
+            <button onClick={() => denyControl(controlPrompt)}>{t("control.deny")}</button>
+          </span>
+        </div>
+      )}
+      {controlActive !== null && (
+        <div className="ts-control-notice ts-control-notice-active" role="status">
+          <span>🖱️ {t("control.active", { name: publishClientName(controlActive) })}</span>
+          <span className="ts-control-notice-actions">
+            <button onClick={() => controlHostRef.current?.close("streamer")}>{t("control.stop")}</button>
+          </span>
+        </div>
+      )}
+      {controlNotice && (
+        <div className="ts-control-notice" role="status">
+          <span>
+            🖱️{" "}
+            {t(
+              controlNotice === "denied"
+                ? "control.denied"
+                : controlNotice === "unavailable"
+                  ? "control.unavailable"
+                  : controlNotice === "busy"
+                    ? "control.busy"
+                    : controlNotice === "failed"
+                      ? "control.failed"
+                      : "control.ended",
+            )}
+          </span>
+          <span className="ts-control-notice-actions">
+            <button onClick={() => setControlNotice(null)} title={t("poke.dismiss")}>
+              ✕
+            </button>
+          </span>
+        </div>
+      )}
+
       {streamSettingsOpen && (
         <StreamSettingsDialog
           ownName={ownClient?.name ?? "WebSpeak3"}
@@ -6612,6 +6801,13 @@ function AppInner() {
                       watchPings: streamPings.filter((p) => p.streamId === watchedStream?.id),
                       selfPings: streamPings.filter((p) => p.streamId === publisherRef.current?.streamId),
                       onPing: gatewayFeatures.has("pluginCommand") ? sendStreamPing : undefined,
+                      control: watchedStream
+                        ? {
+                            state: controlGuestState,
+                            onToggle: toggleControl,
+                            onInput: (input) => controlGuestRef.current?.send(input),
+                          }
+                        : undefined,
                       onWatch: handleWatchStream,
                       onStopWatching: handleStopWatchingStream,
                     }

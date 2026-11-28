@@ -59,7 +59,7 @@ const WM_OVERLAY_WAKE: u32 = WM_APP + 1;
 /// Starts the overlay thread; markers sent on the returned channel appear on
 /// screen. None if the thread or its window class could not be set up.
 pub fn start() -> Option<Overlay> {
-	let (tx, rx) = channel::<OverlayPing>();
+	let (tx, rx) = channel::<Cmd>();
 	let (ready_tx, ready_rx) = channel::<Option<u32>>();
 	thread::Builder::new()
 		.name("overlay".into())
@@ -69,14 +69,37 @@ pub fn start() -> Option<Overlay> {
 	Some(Overlay { tx, thread_id })
 }
 
+#[derive(Clone)]
 pub struct Overlay {
-	tx: Sender<OverlayPing>,
+	tx: Sender<Cmd>,
 	thread_id: u32,
+}
+
+/// The persistent strip shown at the top of a monitor while someone controls
+/// this computer.
+pub struct Banner {
+	pub monitor: RECT,
+	pub scale: f32,
+	pub text: String,
+}
+
+enum Cmd {
+	Ping(OverlayPing),
+	Banner(Option<Banner>),
 }
 
 impl Overlay {
 	pub fn show(&self, ping: OverlayPing) {
-		if self.tx.send(ping).is_ok() {
+		self.send(Cmd::Ping(ping));
+	}
+
+	/// Shows (Some) or removes (None) the remote-control banner.
+	pub fn banner(&self, banner: Option<Banner>) {
+		self.send(Cmd::Banner(banner));
+	}
+
+	fn send(&self, cmd: Cmd) {
+		if self.tx.send(cmd).is_ok() {
 			unsafe { PostThreadMessageW(self.thread_id, WM_OVERLAY_WAKE, 0, 0) };
 		}
 	}
@@ -102,7 +125,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
 	DefWindowProcW(hwnd, msg, wparam, lparam)
 }
 
-fn run(rx: Receiver<OverlayPing>, ready: Sender<Option<u32>>) {
+fn run(rx: Receiver<Cmd>, ready: Sender<Option<u32>>) {
 	unsafe {
 		// Forces the thread's message queue into existence before anyone
 		// posts to it.
@@ -132,10 +155,24 @@ fn run(rx: Receiver<OverlayPing>, ready: Sender<Option<u32>>) {
 		let font = load_font();
 		let mut markers: Vec<Marker> = Vec::new();
 		let mut timer: usize = 0;
+		let mut banner: HWND = null_mut();
 
 		while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
 			if msg.message == WM_OVERLAY_WAKE {
-				while let Ok(ping) = rx.try_recv() {
+				while let Ok(cmd) = rx.try_recv() {
+					let ping = match cmd {
+						Cmd::Ping(p) => p,
+						Cmd::Banner(b) => {
+							if !banner.is_null() {
+								DestroyWindow(banner);
+								banner = null_mut();
+							}
+							if let Some(b) = b {
+								banner = create_banner(&class, instance, &b, font.as_ref()).unwrap_or(null_mut());
+							}
+							continue;
+						}
+					};
 					if markers.len() >= MAX_MARKERS {
 						let old = markers.remove(0);
 						DestroyWindow(old.hwnd);
@@ -234,7 +271,7 @@ fn thumb_distance(a: &[u8], b: &[u8]) -> u64 {
 /// the candidates; when several qualify (e.g. two 16:9 screens) the page's
 /// thumbnail of the picture picks the one whose current content matches.
 /// Without a thumbnail: the primary candidate; failing all, the primary monitor.
-fn pick_monitor(aspect: f32, thumb: Option<&[u8]>) -> Option<(RECT, f32)> {
+pub fn pick_monitor(aspect: f32, thumb: Option<&[u8]>) -> Option<(RECT, f32)> {
 	unsafe extern "system" fn collect(mon: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
 		let list = &mut *(data as *mut Vec<(RECT, bool, f32)>);
 		let mut info: MONITORINFO = zeroed();
@@ -314,6 +351,52 @@ unsafe fn create_marker(class: &[u16], instance: *mut c_void, ping: OverlayPing,
 	SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
 	ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 	Some(marker)
+}
+
+/// A red strip centred at the top of the monitor naming who is in control.
+/// Drawn once; it stays until replaced or removed.
+unsafe fn create_banner(class: &[u16], instance: *mut c_void, b: &Banner, font: Option<&fontdue::Font>) -> Option<HWND> {
+	let font = font?;
+	let s = b.scale;
+	let px = 15.0 * s;
+	let text: String = b.text.chars().filter(|c| !c.is_control()).take(120).collect();
+	let monitor_w = (b.monitor.right - b.monitor.left) as f32;
+	let width = (text_width(font, &text, px) + 32.0 * s).min(monitor_w).ceil() as i32;
+	let height = (32.0 * s).ceil() as i32;
+	let origin = POINT { x: b.monitor.left + (monitor_w as i32 - width) / 2, y: b.monitor.top + (6.0 * s) as i32 };
+	let title = wide("");
+	let hwnd = CreateWindowExW(
+		WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+		class.as_ptr(),
+		title.as_ptr(),
+		WS_POPUP,
+		origin.x,
+		origin.y,
+		width,
+		height,
+		null_mut(),
+		null_mut(),
+		instance,
+		null(),
+	);
+	if hwnd.is_null() {
+		return None;
+	}
+	let mut pixmap = Pixmap::new(width as u32, height as u32)?;
+	if let Some(path) = rounded_rect(0.0, 0.0, width as f32, height as f32, 8.0 * s) {
+		let mut paint = Paint::default();
+		paint.set_color(Color::from_rgba8(200, 40, 40, 235));
+		paint.anti_alias = true;
+		pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+	}
+	let ascent = font.horizontal_line_metrics(px).map(|l| l.ascent).unwrap_or(px * 0.8);
+	let baseline = (height as f32 - px) / 2.0 + ascent - 1.0 * s;
+	blend_text(&mut pixmap, font, &text, 16.0 * s, baseline, px, [255, 255, 255], 1.0);
+	let m = Marker { hwnd, born: Instant::now(), name: String::new(), color: [0, 0, 0], scale: s, origin, width, height };
+	present(&m, &pixmap);
+	SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+	ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+	Some(hwnd)
 }
 
 fn ring_y(scale: f32) -> f32 {

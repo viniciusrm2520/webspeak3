@@ -54,6 +54,8 @@ export interface StreamViewerOptions {
   onError?: (error: string) => void;
   /** The viewer shut down — by us, or because the publisher stopped. */
   onClosed?: () => void;
+  /** Remote-control signaling ("ctl*" commands) from the publisher. */
+  onControlSignal?: (cmd: string, args: unknown) => void;
   /**
    * ICE servers to use. TS6 itself only ever configures `stun:` URLs and so
    * never gathers a relay candidate, but it will happily *connect* to one we
@@ -216,8 +218,16 @@ export class StreamViewer {
         break;
       }
       default:
+        // WebSpeak3's remote control rides the same relay; TS6 clients never
+        // send these.
+        if (msg.cmd.startsWith("ctl")) this.opts.onControlSignal?.(msg.cmd, msg.args);
         break;
     }
+  }
+
+  /** Sends a remote-control signaling message to the publisher. */
+  sendControlSignal(cmd: string, args: unknown): void {
+    if (!this.closed) this.signal(cmd, args);
   }
 
   private async flushRemoteCandidates(): Promise<void> {

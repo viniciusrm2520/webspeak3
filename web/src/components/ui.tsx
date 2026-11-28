@@ -71,6 +71,7 @@ const MOBILE_ICONS = {
   music: "M9 18V5l12-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0zM21 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0z",
   expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
   pointer: "M5 3l6 17 2.5-7.5L21 10z",
+  mouse: "M12 3a6 6 0 0 0-6 6v6a6 6 0 0 0 12 0V9a6 6 0 0 0-6-6zM12 7v4",
 } as const;
 
 export function MobileIcon({ name }: { name: keyof typeof MOBILE_ICONS }) {
